@@ -5,8 +5,18 @@
   "plugins": [
     {
       "name": "nagini",
-      "source": "./plugin",
+      "source": "./plugins/nagini",
       "description": "Formal verification of Python programs with Nagini"
+    },
+    {
+      "name": "gobra",
+      "source": "./plugins/gobra",
+      "description": "Formal verification of Go programs with Gobra"
+    },
+    {
+      "name": "viper",
+      "source": "./plugins/viper",
+      "description": "Formal verification of Viper programs"
     }
   ]
 }

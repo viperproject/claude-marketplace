@@ -1,1 +1,88 @@
-frontend: viper
+# Frontend configuration consumed by every template in ../templates.
+#
+# Every key must exist in every frontend config (generate.py renders with
+# StrictUndefined). Use null where a concept does not exist for a frontend, so
+# templates can test it with {% if ... %}. Keep values short: keywords, syntax,
+# flag names. Paragraphs that differ between frontends belong in the templates,
+# behind {% if frontend.id == "..." %}.
+
+frontend:
+  id: viper                   # switch for {% if frontend.id == "..." %}
+  name: Viper                 # display name
+  language: Viper             # language of the verified programs
+  code_block: viper           # fence language for examples
+  translates_to_viper: false  # false only for Viper itself
+  unit: file                  # what one ordinary verification run covers
+  member: method, function or predicate  # what timings and errors are reported for
+
+skills:                       # sibling skills shipped in the same plugin
+  language: viper-language
+  errors: handling-verification-errors
+  spec: writing-specifications
+  perf: improving-performance
+
+tooling:
+  mcp: false                  # verification runs through the plugin's MCP server
+  diagnostics: false          # results carry timings, members and debug payloads
+  budgets: false              # the server sets whole-run and per-assert budgets
+  verify: null
+  backend_args: "Silicon command-line flags"
+  print_viper: null
+  cli: silicon                # command-line verifier, when there is no MCP server
+  verify_member: "`silicon --includeMethods <name> file.vpr`"  # verify one member (lemma, function, method) on its own
+
+budgets:                      # budget flags, as the user passes them
+  whole_run: "--timeout"
+  per_query: "--assertTimeout"
+
+backend:                      # Silicon algorithm options, as the user passes them
+  per_member: null            # per-member annotation syntax, if the frontend has one
+  more_joins_off: "--moreJoins 0"
+  more_joins_impure: "--moreJoins 1"
+  more_joins_all: "--moreJoins 2"
+  exhale_greedy: "--exhaleMode 0"
+  exhale_mce: "--exhaleMode 1"
+  exhale_on_demand: "--exhaleMode 2"
+  conditionalize: "--conditionalizePermissions"
+  disable_cache: null
+
+syntax:                       # code values are rendered inside backticks; stub,
+                              # trusted and lemma are prose and carry their own
+  forall: "forall x: T :: {trigger} body"
+  forall_n: "forall i: Int, j: Int :: {trigger} body"
+  exists: "exists"
+  implies: "c ==> e"
+  assert: "assert e"
+  cut: "assume false"         # statement after which the rest of the body is not checked
+  old: "old(e)"
+  predicate: "predicate"
+  fold: "fold P(x)"
+  unfold: "unfold P(x)"
+  unfolding: "unfolding P(x) in e"
+  pure: "function"
+  opaque: "@opaque()"
+  reveal: "@reveal() f(x)"
+  stub: "body-less (abstract)"
+  trusted: "body-less methods, `assume` and `inhale`"
+  lemma: "method whose contract states the lemma"
+  seq_take: "s[..i]"
+  seq_drop: "s[i..]"
+  else_if: "elseif"
+  termination: "decreases"
+  outline: null               # statement-level contract block, if the frontend has one
+  requires: "requires e"
+  ensures: "ensures e"
+  invariant: "invariant e"
+  preserves: null     # shorthand for requires+ensures of the same resource, if any
+  result: "`result` in functions, the named return in methods"  # prose
+  acc: "acc(x.f)"
+  acc_frac: "acc(x.f, 1/2)"
+  wildcard: "acc(x.f, wildcard)"       # unspecified positive amount, if the frontend has one
+  perm_param: "a `p: Perm` parameter with `requires none < p`"  # prose: how a permission amount is passed as a parameter
+  seq_type: "Seq[T]"
+  seq_contains: "x in s"
+  int_div: "\\"
+  not: "!"
+  and: "&&"
+  abstraction: null  # prose: built-in heap-to-math conversions, if any
+  multiset: "a user-defined `Seq` to `Multiset` function"  # prose: how to get the multiset of a sequence

@@ -1,93 +1,162 @@
 ---
 name: improving-performance
-description: Verification performance for viper. The cost model, healthy-runtime baselines, and the catalog of contract, predicate, and proof shapes that determine verification cost. Use when designing spec vocabulary and contracts and when verification runs slow or times out.
+description: Diagnose and fix slow Viper verification. Covers the verification cost model, what healthy run times look like, how to isolate and classify a slow member, and a catalog of contract, predicate, proof and backend-option changes that make verification faster. Use when Viper verification is slow, times out, runs out of memory or never finishes; when asked why verification is slow or how to make it faster; and when designing predicates, pure functions and contracts that many proofs will depend on.
 ---
 
-# Verification Performance
+# Improving Viper verification performance
 
-Verification time ≈ number of symbolic execution paths × cost per SMT query. Query cost is dominated by the proof context: every axiom, pure-function body, path condition, quantifier, and heap chunk in scope alongside the goal. Slowness is too many paths, too much context, or both; the two multiply.
+Viper programs are verified by Silicon, a symbolic-execution verifier backed by the Z3 SMT solver.
+Almost all of the time is spent in Z3, so
 
-Contract and vocabulary shapes determine this cost before any proof is written, and proof effort cannot recover a cheap shape from an expensive one. The fix catalog therefore serves both phases:
-- at design time, pick the cheap shape;
-- at repair time, diagnose which resource is exhausted (Diagnosis)
-- restructure toward the cheap shape (the catalog).
+    verification time ≈ (number of symbolic-execution paths) × (cost of each SMT query)
+
+The cost of a query is dominated by its **proof context**: every axiom, pure-function definition, path condition, quantifier, and heap chunk in scope next to the goal. Slow verification means too many paths, too much context, or both, and the two multiply. When one query alone is expensive, the cause is almost always quantifier instantiation or non-linear arithmetic.
+
+The shapes of contracts, predicates and pure functions decide most of this cost before any proof is written, and proof effort cannot turn an expensive shape into a cheap one. Use this skill at both ends:
+
+- **When designing** specifications: pick the cheap shapes from the [fix catalog](#fix-catalog).
+- **When repairing** a slow verification: follow the [workflow](#workflow): measure, classify, change one thing, re-measure.
+
+## Ground rules
+
+- **Measure, never guess.** An unmeasured hypothesis about what is slow is usually wrong, and unmeasured "optimizations" often make things slower. No change is universally good: the same option or rewrite that gives a 3x speed-up on one member makes another 10x slower.
+- **One change at a time, kept only if it wins.** Differences under ~10% between runs are noise. Revert a change that does not win and say so. Every annotation is maintained forever, so a 3% gain rarely pays for one.
+- **Never buy speed with unsoundness.** Trusted code (body-less methods, `assume` and `inhale`), assumptions, and deleted or weakened contracts are holes in the proof, not optimizations. A cut such as `assume false` used for bisecting must be removed before you finish. A stronger specification is not necessarily slower: removing a fact the solver was using usually makes verification *slower*.
+- **A missing fact is not a performance problem.** If a check fails fast, or the solver gives up for lack of a fact rather than for lack of time, use the `handling-verification-errors` skill. This skill is for checks that run out of time or memory.
 
 ## What healthy looks like
 
-A single-member verification takes seconds to low tens of seconds; contract-only stubs, predicates and small pure functions a few seconds. A stub, predicate or pure function that takes minutes is an outlier with a structural cause. A complex method body with many paths can legitimately take minutes. Slow verification is usually many cheap queries (paths × obligations), not a few hard ones. Slow predicates and small pure functions are frequently the real culprit behind a slow method, because their cost is paid again at every unfold or call site: look there before tuning the method.
+- A single method, function or predicate verifies in seconds to low tens of seconds. Predicates, body-less (abstract) stubs and small pure functions take a few seconds at most. In a large, fully verified Gobra project, 95% of methods took under 9 s, 95% of pure functions under 2 s, and almost all predicates under 1 s.
+- A complex method with many paths can legitimately take minutes. A predicate, stub or small pure function that takes minutes has a structural cause.
+- Time concentrates in a handful of members. If everything is evenly slow, suspect the shared context rather than any single member.
+- Slow runs are usually **many cheap queries** (paths × obligations), not a few hard ones. A single query that takes seconds is a sign that something is wrong.
+- The cost of a predicate or pure function is paid again at **every** unfold or call site. A slow predicate or small pure function is often the real culprit behind a slow method: check them before tuning the method.
 
-The vocabulary of a project is the biggest lever for performance. The `@ContractOnly` stubs, predicates and `@Pure` functions need to verify quickly, because they are used everywhere. If verification of these primitives takes longer than a few seconds, verification will likely fail. Fixing the vocabulary should always be the first priority, never carry an expensive vocabulary forward on the promise that proof effort will cope.
+The **vocabulary** (predicates, pure functions, stubs) is the biggest lever: every proof pays for it. Fix the vocabulary first, and never carry an expensive vocabulary forward on the promise that proof effort will cope.
 
-## Diagnosis
+## Workflow
 
-<!-- if diagnostics -->
-*Encoding or proving?* `timings` gives the seconds per pipeline phase. If `translate` or `chop` dominates `verify`, the cause is encoding: shrink or split the member.
+### 1. Isolate the slow member and get a baseline
 
-*Whole-run Timeouts* The result's `members` says how far each member got: `passed` and `failed` ones finished (a failed one's errors are reported beside the timeout), the time went into the `inFlight` ones, and `notStarted` ones were never reached. The `TimeoutOccurred` diagnostic's `debug` payload carries `inFlight` (member, source line, kind and running time of each unfinished check), `slowestChecks` (the longest completed checks with their line, answer, reason and instantiation count) and `memberCheckTotals` (checks and milliseconds per member). One long in-flight or slow check is a single expensive query at that line: context or instantiation. Many short checks adding up in `memberCheckTotals` is a path explosion. Confirm with an `Assert(False)` before the named line: the run should then complete quickly.
-<!-- else -->
-*Whole-run Timeouts* Localize the cause of `TimeoutOccurred` by commenting out many proof obligations and adding them back until the run diverges again, or inserting `Assert(False)` before a suspect obligation. Everything after it verifies vacuously, so walking it down the body and diffing the durations shows which region the time belongs to.
-<!-- end -->
+Verify only the member you are working on, and keep Silicon sequential so timings are attributable:
 
-*Out of memory* A crash (`verifier.crashed`) that says the prover ran out of memory is a whole-run timeout by another limit: localize and fix it the same way.
+```bash
+silicon --numberOfParallelVerifiers 1 --includeMethods 'slowMethod' file.vpr
+```
 
-*Separating paths from context*:
-<!-- if diagnostics -->
-<!-- if budgets -->
-- Whole-run vs. assert timeout: If the assert timeout is set low, then a `TimeoutOccurred` for the whole run means the problem is almost certainly paths, whereas a single budget-bound check means one expensive query, so context or instantiation.
-- A budget-bound check shows `reasonUnknown` `canceled` or `unknown` with `rlimitDelta` at the cap.
-<!-- end -->
-<!-- end -->
+`--includeMethods` selects which methods are verified; the functions, predicates and axioms of the file remain in the context. Run twice and record the time.
 
-<!-- if diagnostics -->
-- `reasonUnknown` `(incomplete quantifiers)` means the query did not close for lack of a fact: a debugging problem, not a performance one.
-- You can also probe this with two `viper_args` (add `--disableCaching` so the cached result is not served back):
-   - `--moreJoins 1` (join branches after impure conditionals) passes now → paths;
-   - `--exhaleMode 0` (greedy heap reasoning) passes now → heap context.
-   - neither passes → unclear.
-<!-- end -->
+An isolated run is for iteration speed, never for the verdict: other members, and the run as a whole, can still be affected by a change. Step 5 re-runs everything.
 
-<!-- if diagnostics -->
-<!-- if budgets -->
+If the member never finishes, do not wait for it: bisect with `assume false` as described in [references/diagnosis.md](references/diagnosis.md#divergence).
+
+### 2. Classify the bottleneck
+
+| Symptom | Likely cause | How to confirm |
+|---|---|---|
+| Many short queries; time grows with branching | **Path explosion**: branches, `c ==> e` with permissions, impure conditionals, unfolds of branchy predicates | Count branch sources in the member *and in every predicate it unfolds*. Passes with `--moreJoins 1` |
+| Heap obligations dominate; several quantified-permission footprints live at once | **Quantified-permission cost** | Passes with `--exhaleMode 0` |
+| Slow despite a small body and short contract | **Inherited cost** from a predicate it unfolds or a pure function it calls | Verify that dependency alone |
+| Everything moderately slow, no outlier | **Context size**: axioms of all pure functions, quantified facts, imported specs | Verify members one by one vs. together |
+| One assertion slow, often the last one in a long member | **Context at that point** | Cut just before it (`assume false`): fast now? Probe with a larger `--assertTimeout` |
+| Diverges, out of memory, or times swing wildly between runs | **Quantifier blow-up / matching loop** | Look for a trigger whose body creates a new matching term; instantiation profile (see diagnosis reference) |
+| Results change after unrelated edits | **Instability**, same root causes | Reducing context usually helps |
+| Fails fast with a counterexample, or the solver reports incomplete quantifiers | **A missing fact**, not performance | Switch to `handling-verification-errors` |
+
+Detailed measurement techniques, the probes, and ways to fool yourself are in [references/diagnosis.md](references/diagnosis.md).
+
+### 3. Pick fixes for the diagnosis
+
+Start with the first entry; move on only if it does not win.
+
+| Diagnosis | Try, in order |
+|---|---|
+| Path explosion | `--moreJoins 1` → split branchy predicates → move branches into lemmas → split the method |
+| Quantified-permission cost | Wrap the footprints in predicates and keep them folded → do the unfold/fold work in a lemma → `--exhaleMode 0`, but only once the member verifies |
+| Context size | Make heavy pure functions `@opaque()` → hide quantifiers in predicates → move proof steps into lemmas |
+| Inherited cost | Fix the predicate or function itself; tuning the caller will not help |
+| Matching loop / blow-up | Fix the triggers first; nothing else matters until the loop is gone |
+| Expensive terms (sequence slicing, `old(e)`, non-linear arithmetic) | The spec rewrites in [Avoid expensive terms](#avoid-expensive-terms) |
+
+### 4. Re-measure, then keep or revert
+
+Measure exactly as for the baseline, twice. Only compare runs that **both succeed or fail at the same place**: Silicon stops a path at its first failure, so a variant that fails earlier finishes sooner and looks like a speed-up.
+
+### 5. Re-verify everything and report
+
+Per-member wins can slow down or break other members, and some backend options trade completeness for speed. Re-run the whole file with the final configuration before you stop, then report:
+
+- per member: baseline time, change, new time, kept or reverted (record failed attempts too, so nobody repeats them);
+- whole-file time before and after, and confirmation that it verifies with zero errors;
+- every member that now relies on a completeness-affecting option (`--exhaleMode 0`, `--moreJoins 2`) or a raised budget.
+
 ## Raising budgets
-Raised budgets are probes, not fixes. On a whole-run timeout, a single 2x `--timeout` re-run is a fair probe; beyond 2x more budget rarely helps. For a single budget-bound check, up to 10x the default `assertTimeout` is an acceptable fix if the check closes within it. Beyond these limits, try to decompose rather than re-budgeting.
 
-Try to keep escalations temporary: after the change it motivated, apply the fix catalog until the standard budgets carry it again. A member that can only iterate under escalated budgets will drag the rest of the verification down permanently: every later check of that member, and every verification of the module around it, runs slower from then on. Early in a program, while its shape can still change cheaply, restructuring is almost always the better trade. 
+A raised budget is a probe, not a fix.
 
-Only for a very large or complex programs (for example more than 1,000 lines of code and spec), it may be necessary to leave members above the defaults after the fix catalog has been applied. There, a member that then verifies within 2x `--timeout` and 100x `assertTimeout` may stay at those budgets: record which members and which budgets in the log.
-<!-- end -->
-<!-- end -->
+- On a whole-run timeout, one re-run with 2x `--timeout` is a fair probe; beyond 2x, more time rarely helps.
+- For a single check that hits the per-query budget (`--assertTimeout`), up to 10x the default is acceptable if the check then closes. Beyond that, decompose instead.
+- A query that runs for a long time and then crashes the prover out of memory will not be fixed by any budget: the proof (and possibly the spec) has to change.
 
-## The fix catalog
+Keep escalations temporary. A member that only verifies under a raised budget slows down every later run of itself and of its file. Early in a project, while shapes are cheap to change, restructuring is almost always the better trade. Only in large programs (more than ~1,000 lines of code and specification), after the fix catalog has been applied, may a member stay at up to 2x the whole-run and 100x the per-query budget; record which members and which budgets.
+
+## Fix catalog
+
+Each entry names the cheap shape. Worked Viper examples are in [references/fix-catalog.md](references/fix-catalog.md); backend options are in [references/backend-options.md](references/backend-options.md).
 
 ### Shrink the proof context
 
-- **Hide quantifiers in predicates.** Every `Forall` will add to the proof context. Wrap it in a predicate to remove it from the context, especially in contracts or invariants. Unfold only when necessary, possibly in a targeted lemma to avoid bloating the proof context. Note that this does not only hold for permissions, any quantifier can be put in a predicate.
-- **Quantified proof steps persist.** An `Assert(Forall(...))` or a quantified invariant stay in the context for the rest of the method, and every later check may suffer from it. Wrap properties in predicates and opaque functions, reveal the quantifiers only in loop bodies or in separate lemmas. 
-- **Heap facts behind one predicate, exposed via accessors.** Keep a structure's permissions and invariants in a single predicate, and read them through `@Pure` accessors that take the predicate and unfold it. Phrase contracts as relations over those accessors (`parent(self, k) == Old(parent(self, k))`) rather than `Forall`s over `xs[k].field`: the predicate is one chunk, while a quantified heap access is re-justified on every path of every check mentioning the contract.
-- **Plain `@Pure` bodies are global axioms; use `@Opaque` to hide them.** Every plain `@Pure` body compiles to a definitional axiom (`forall args: f(args) == body`) that E-matching chases automatically wherever the function appears — wrapping a heavy condition in a plain `@Pure` function shrinks nothing. Only `@Predicate` bodies (opaque until unfolded) and `@Opaque` `@Pure` functions actually hide a definition. Mark heavy, widely-used pure definitions `@Opaque`, put what callers routinely need in the `Ensures`, and `Reveal` at the few sites that need the definition itself. Ideally, only call `Reveal` in controlled limited environments like inside a targeted lemma, to avoid introducing the expensive body into every caller's proof context.
-- **Keep predicates folded.** In loop invariants, hold the predicate folded; `Unfold`/`Fold` inside the body, `Unfolding(...)` for value reads. An unfolded predicate costs as much as no predicate.
-- **Pointwise or recursive instead of sliced.** A pure function whose body slices a sequence (`s.take(i)`, `s.drop(j)`) injects nested take/drop terms into every obligation of every caller. For vocabulary used across a file, define the property pointwise over indices or recursively, and derive take/drop equalities inside lemmas where a caller needs them. A cheap-looking `Assert` that introduces one `take`/`drop` term is not cheap either: terms persist in the context, assertions do not.
-- **One heap per contract.** Phrase postconditions against the current state wherever possible; every `Old(...)` equality over a container or representation puts two families of terms plus the bridge between them into each obligation. Read-only state framed via fractions needs no `Old` clause at all.
-- **Recursive instead of quantified.** A recursive pure-function definition needs no trigger; a `Forall`-based definition needs a well-chosen trigger and joins the instantiation search of every obligation that mentions it.
-- **Move proof steps into a lemma.** A lemma's proof context is exactly its precondition, and its facts reach the caller only through its postcondition.
-- **Split large methods**; extract inner loops into helper methods with contracts.
+- **Hide quantifiers in predicates.** Every quantifier in a contract, invariant or assertion joins the context of every later query. Wrapped in a predicate it is invisible until unfolded. This holds for quantified permissions (the most expensive obligations in practice, especially when several footprints might overlap) and for pure quantified facts alike.
+- **Keep predicates folded.** Hold them folded in contracts and loop invariants; unfold briefly around the statements that need the contents, and read values with `unfolding P(x) in e`. An unfolded predicate costs as much as no predicate.
+- **Heap facts behind one predicate, read through accessors.** Keep a structure's permissions and invariants in one predicate, and read them through pure accessor functions that take the predicate. State contracts as relations over the accessors rather than as quantifiers over fields: the predicate is one heap chunk, while a quantified field access is re-justified on every path of every check that mentions it.
+- **Make heavy pure functions `@opaque()`.** Every ordinary pure function body becomes a global axiom that the solver chases wherever the function appears, so wrapping a heavy condition in a pure function hides nothing. Mark large or widely used definitions `@opaque()`, put what callers routinely need in the postcondition, and `@reveal() f(x)` only inside the few lemmas that need the body. Revealing inside a hot loop puts the expensive definition straight back into the context it was hidden from.
+- **Quantified proof steps persist.** A quantified assertion or invariant stays in the context for the rest of the method. Establish such facts inside a lemma and let only its postcondition reach the caller.
+- **Move proof steps into lemmas.** A lemma (method whose contract states the lemma) is verified once, with exactly its precondition as context, and the caller receives only its postcondition.
+- **Split large methods**; extract inner loops into helper methods with their own contracts.
 
-#### Triggers
+### Avoid expensive terms
 
-Every instantiation adds terms to every later query; these entries keep quantifiers from instantiating more than the goal needs. A quantifier that instantiates too little is a starved check — the handling-verification-errors skill's problem, not this one.
+- **Recursive or pointwise instead of sliced.** A pure function whose body slices a sequence (`s[..i]`, `s[i..]`) puts nested take/drop terms into every obligation of every caller; these are among the most expensive terms Z3 handles. Define the property recursively or pointwise over indices, and derive slice equalities inside lemmas where a caller needs them. A recursive definition also needs no trigger, unlike a quantified one.
+- **Terms persist, assertions do not.** A cheap-looking assertion that introduces a single expensive term (one slice, one `old(e)` over a container) makes every later obligation more expensive, even though the assertion itself verifies in milliseconds.
+- **One heap per contract.** Phrase postconditions against the current state. Every `old(e)` equality over a container or abstraction puts two families of terms plus the bridge between them into each obligation. Read-only state framed by a fractional permission needs no `old(e)` clause at all.
+- **Ghost accumulators in loop invariants.** An invariant that pins part of a sequence with a slice re-derives the slice in every iteration. Track a ghost sequence of what was added and state a whole-sequence equality instead; it is also the stronger invariant.
+- **Keep non-linear arithmetic in small lemmas**, away from the main proof.
 
-- Give every `Forall` an explicit trigger: the most restrictive terms that still fire (see Trigger rules in the `nagini-language` reference).
-- Collapse nested `Forall` over independent domains into `Forall2`/.../`Forall6` with a joint trigger.
-- A matching loop — instantiation produces a new term matching the same trigger — consumes any budget; fix the trigger, more budget will not help.
+### Triggers
+
+Every instantiation adds terms to every later query. These rules keep quantifiers from instantiating more than the goal needs. (A quantifier that instantiates *too little* is a missing fact: `handling-verification-errors`.)
+
+- Give every quantifier an explicit trigger: the most restrictive terms that still fire. Collapse nested quantifiers over independent variables into one (`forall i: Int, j: Int :: {trigger} body`) with a joint trigger.
+- **Matching loops consume any budget.** If instantiating the body creates a new term that matches the trigger again (typically `a[i + 1]` in a body triggered on `a[i]`), the solver chains instantiations forever. Quantify over the pair instead, so the body creates no new index term. More budget never helps.
+- **Keep arithmetic out of triggers.** Name the arithmetic subterm with a ghost variable and trigger on the name; arithmetic in the body is fine.
+- **Do not "repair" a bad trigger with a permissive one.** A pattern that matches nearly everything was measured slower than the broken one it replaced. A trigger the verifier rejects is a diagnosis: the quantifier fires on something other than what you intended.
 
 ### Cut symbolic paths
 
-- **Split branchy predicates.** A predicate body with N `Implies`-guarded conjuncts forks 2^N symbolic paths at every unfold site. Move each guarded part into its own predicate, unfolded on demand.
-- **Split flat `elif` chains** across two or more helper functions — a many-branch body can fail its own postcondition as a hard incompleteness, not only as a timeout.
-- **One lemma per disjunct.** Split a lemma precondition of the form `A or B` into one lemma per disjunct, selected at the call site by `if`. A disjunctive goal gives the solver no branch to take; each disjunct on its own path is a one-step goal.
-- **Replace `Exists()` with an explicit witness** — a witness variable or a pure function returning it (see the `nagini-language` limitations reference).
+- **Split branchy predicates.** A predicate body with N conditional conjuncts (`c ==> e` guarding permissions) forks up to 2^N paths at *every* unfold site, however fast the predicate verifies on its own. Move each guarded part into its own predicate, unfolded on demand.
+- **Split long `elseif` chains** across helper functions; a many-branch body can fail its postcondition as a hard incompleteness, not only as a timeout.
+- **One lemma per disjunct.** A disjunctive precondition (A or B) forces the solver to connect both disjuncts to the path condition at once, with no branch to take. Split it into one lemma per disjunct, selected at the call site by a branch on the discriminating condition. Measure it: the extra branch can cost more elsewhere than it saves.
+- **No existential quantifiers in specifications.** Replace `exists` with an explicit witness: a ghost variable or a pure function that returns it.
+
+### Backend options
+
+Silicon's path-joining and heap algorithms can be changed via Silicon command-line flags. They are cheap to try, but their effect differs from member to member and some trade completeness for speed. Read [references/backend-options.md](references/backend-options.md) before using them.
+
+## Things that do not work
+
+- **Adding assertions to "help" a solver that is out of time.** Each intermediate assertion is one more query against the same budget. Decomposition helps when a fact is missing, and hurts when the budget is.
+- **Restating the whole state as breadcrumb assertions.** Useful breadcrumbs name one small fact (a neighbour, an index). Wholesale restatements of an abstraction cost more than they save.
+- **Reordering heap-independent ghost code.** Moving assertions that mention no heap location before or after field writes changes neither their goal nor (measurably) their cost. Order ghost code for readability. Placement does matter across loops, calls and unfolds, and for heap-dependent facts.
+- **Choosing a cheaper heap algorithm before the member verifies.** Greedy heap reasoning is incomplete under disjunctive aliasing, so you cannot tell a spurious failure from a real one.
+- **Weakening a contract to save time.** Measured several times: the stronger, well-shaped specification verified faster than the weaker one.
 
 ## While iterating
 
-- **Measure every change.** After a performance change, compare the duration and revert it if it did not win.
-- **Termination last.** Comment out `Decreases()`/`MustTerminate` measures and verify partial correctness first; restore them once the functional proof passes.
+- **Termination last.** Comment out termination measures (`decreases`) and get partial correctness first; restore them once the functional proof passes.
+- **Re-measure after every change** and revert what did not win.
+
+## References
+
+- [references/diagnosis.md](references/diagnosis.md): measuring and isolating, bisecting with `assume false`, separating paths from context, timeouts vs. false properties, divergence, and instantiation profiling. Read when step 2 is not obvious.
+- [references/fix-catalog.md](references/fix-catalog.md): worked Viper examples for the fix catalog. Read before applying a fix you have not used before.
+- [references/backend-options.md](references/backend-options.md): Silicon path-joining and heap options, how to set them in Viper, measured effects and pitfalls.

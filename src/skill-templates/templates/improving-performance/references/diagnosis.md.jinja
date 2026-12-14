@@ -1,0 +1,188 @@
+{% set fe = frontend.id %}
+# Diagnosing slow {{ frontend.name }} verification
+
+The goal of diagnosis is to name **which member is slow** and **which factor explains it** (paths, context, instantiation or encoding), with measurements as evidence. Do not fix things while diagnosing: an unmeasured hypothesis is usually wrong.
+
+Contents:
+- [Reading a run](#reading-a-run)
+- [Bisecting with a cut](#bisecting-with-a-cut)
+- [Separating paths from context](#separating-paths-from-context)
+- [Timeout or false property?](#timeout-or-false-property)
+- [Ways to fool yourself](#ways-to-fool-yourself)
+- [Query-level data](#query-level-data)
+- [Instantiation profiling](#instantiation-profiling)
+- [Divergence](#divergence)
+{% if fe == "gobra" %}
+- [Invalid triggers](#invalid-triggers)
+{% endif %}
+
+## Reading a run
+
+{% if fe == "nagini" %}
+{% if tooling.diagnostics %}
+*Encoding or proving?* `timings` gives the seconds per pipeline phase (`typecheck`, `translate`, `chop`, `verify`). If `translate` or `chop` dominates `verify`, the cost is in the encoding: shrink or split the member.
+
+*Whole-run timeouts.* A run ended by the whole-run budget carries a `TimeoutOccurred` diagnostic, and `members` says how far each member got: `passed` and `failed` ones finished (a failed one's errors are reported next to the timeout), the time went into the `inFlight` ones, and `notStarted` ones were never reached. The `TimeoutOccurred` diagnostic's `debug` payload carries:
+
+- `inFlight`: member, source line, kind and running time of each unfinished check;
+- `slowestChecks`: the longest completed checks, with line, answer, reason and instantiation count;
+- `memberCheckTotals`: number of checks and milliseconds per member.
+
+One long in-flight or slow check is a single expensive query at that line: context or instantiation. Many short checks adding up in `memberCheckTotals` is path explosion. Confirm by putting `{{ syntax.cut }}` just before the named line: the run should then finish quickly.
+
+{% if tooling.budgets %}
+*Budget-bound checks.* A check that hit the per-assert budget shows `reasonUnknown` `canceled` or `unknown`, with `rlimitDelta` at the cap. If the per-assert budget is low, a whole-run `TimeoutOccurred` almost certainly means paths, while a single budget-bound check means one expensive query: context or instantiation.
+
+{% endif %}
+*Not a performance problem.* `reasonUnknown` `(incomplete quantifiers)` means the query did not close for lack of a fact. Go to `{{ skills.errors }}`.
+{% else %}
+*Whole-run timeouts.* Localize the cause of `TimeoutOccurred` by [bisecting with a cut](#bisecting-with-a-cut): walk `{{ syntax.cut }}` through the body and compare durations.
+{% endif %}
+
+*Out of memory.* A crash (`verifier.crashed`) saying the prover ran out of memory is a whole-run timeout by another limit: localize and fix it the same way. An identical re-run usually crashes again.
+{% elif fe == "gobra" %}
+*Rank the members.* `stats.json` (written by `--gobraDirectory`) lists every Gobra member with its Viper members and their verification times in milliseconds, plus each member's `dependencies`. Sum the times per Gobra member, skip imported members, and sort. Expect a very skewed distribution. If it is not skewed (everything moderately slow, no outlier), suspect the shared context and compare against `--chop N`, which splits the package into at most N Viper programs, each with only the context its members can depend on. If the parts together are much faster than the whole, irrelevant context is the bottleneck.
+
+*Inherited cost.* A member that is slow despite a tiny body usually pays for a predicate it unfolds or a function whose definition it pulls in. Follow `dependencies` in `stats.json` and verify the dependency in isolation.
+
+*Not terminated.* Members that never finished have no successful entry in `stats.json`, and Gobra reports `did not terminate` for them on exit.
+
+*Out of memory.* `ProverInteractionFailed: Interaction with prover yielded null` after a long run is usually Z3 being killed for lack of memory. More time will not help: the proof (and possibly the spec) must change.
+{% else %}
+*Time each member.* Silicon does not report per-member times on its own. Verify each suspicious method alone with `--includeMethods` and `--numberOfParallelVerifiers 1`, and time the runs. Expect a very skewed distribution. If it is not skewed (everything moderately slow), suspect the shared context: the axioms, functions and quantified facts every method sees.
+
+*Inherited cost.* A method that is slow despite a tiny body usually pays for a predicate it unfolds or a function whose definition it pulls in. Verify that dependency on its own.
+
+*Out of memory.* Z3 dying after a long run is a timeout by another limit. More time will not help: the proof (and possibly the spec) must change.
+{% endif %}
+
+## Bisecting with a cut
+
+`{{ syntax.cut }}` is the cheapest profiler there is. Everything after it is not checked, so a run measures the cost and reports the errors of the **prefix alone**.
+
+- **Cost profile.** Move the cut through the body and compare durations. The region where the time jumps is often not the one you would have guessed. Bisect rather than scan: each position costs one run.
+- **Which obligations already hold.** A cut at the top of a loop body checks every loop-free path on its own: early returns and their postconditions, establishing the invariant, the loop exit.
+- **Failure or slowdown?** If the prefix is fast and correct, whatever you are chasing is after the cut.
+
+Remember that a variant that cuts earlier finishes sooner for a trivial reason. Remove every cut before finishing.
+
+## Separating paths from context
+
+Two backend probes, each on the isolated member{% if backend.disable_cache %} (add `{{ backend.disable_cache }}` so a cached result is not served back){% endif %}:
+
+- passes, or gets much faster, with `{{ backend.more_joins_impure }}` (join paths after impure conditionals) → **paths**;
+- passes, or gets much faster, with `{{ backend.exhale_greedy }}` (greedy heap reasoning) → **heap context**, usually quantified permissions;
+- neither → look at instantiation and term-level causes.
+
+Use them as probes. Whether to keep one is a separate decision, see `backend-options.md`.
+
+Path explosion has recognizable sources: branches, `{{ syntax.implies }}` guarding permissions, conditional expressions over the heap, and every unfold of a predicate with guarded conjuncts (2^N paths for N guards, at each unfold site). Count them in the member *and* in the predicates it unfolds.
+
+## Timeout or false property?
+
+{% if tooling.budgets %}
+With a per-assert budget set, a query that exceeds it can be reported like a refuted assertion.
+{% else %}
+If a per-query budget (`{{ budgets.per_query }}`) is set{% if fe == "gobra" %}, including `assert_timeout` in the package's `gobra.json`{% endif %}, a query that exceeds it is reported exactly like a refuted assertion.
+{% endif %}
+Two tells that a failure is a timeout rather than a false property:
+
+- the step is trivial (linear arithmetic over the invariant, or congruence from the fact asserted just above);
+- it is the *last* obligation of a long member, where the context is largest.
+
+Confirm by re-running that member with a much larger `{{ budgets.per_query }}`. If it now passes, the property holds and the problem is the context at that point. If Z3 instead runs out of memory, more budget is not the answer.
+
+## Ways to fool yourself
+
+{% if fe != "viper" %}
+- **Reading an isolated success as a whole-run success.** {% if fe == "gobra" %}`-i file@line` verifies the chopper's slice, whose context is smaller than the package's.{% else %}An isolated run carries less context than a whole-{{ frontend.unit }} run.{% endif %} A member close to the budget can pass alone and fail in the full run, at an assertion the isolated run discharged in milliseconds. Iterate isolated; decide on the full run.
+{% endif %}
+- **Comparing runs that stop at different places.** Silicon stops a path at its first failure. A variant that fails earlier finishes sooner; that is not a speed-up. Compare only runs that both succeed, or that fail at the same place.
+- **Treating noise as signal.** Re-run every suspicious measurement. Differences below ~10% are noise.
+{% if tooling.mcp %}
+- **Measuring a cache hit.** A cached result returns instantly{% if tooling.diagnostics %} and carries a `[note: result served from the verification cache …]` marker{% endif %}. Edit the file or add `{{ backend.disable_cache }}`.
+{% endif %}
+{% if fe == "gobra" %}
+- **Measuring with `--parallelizeBranches`.** It changes SMT variable names between runs, which makes timings unstable and can cause spurious errors.
+- **Comparing standalone Silicon with Gobra.** Gobra passes the package's assert budget and verifies members in parallel; standalone Silicon defaults to no per-query budget, and profiling wants `--numberOfParallelVerifiers 1`. Pass `--assertTimeout <same value>` to Silicon when the numbers must correspond, and never read a standalone duration as "how long Gobra spends here".
+{% endif %}
+
+## Query-level data
+
+The classifying question is: **many cheap queries, or a few expensive ones, and of what kind?**
+{% if fe == "nagini" %}
+{% if tooling.diagnostics %}
+`slowestChecks` and `memberCheckTotals` answer it for timed-out runs (see above).
+{% endif %}
+The techniques below need a standalone Silicon (`silicon` on the `PATH`) and the Viper program, which {{ tooling.print_viper }} returns. Save it to a `.vpr` file. Skip this section if no standalone Silicon is available.
+{% elif fe == "gobra" %}
+Dump the Viper program of the isolated member and run Silicon on it directly:
+
+```bash
+# writes the slices as <file>.chopped<i>.vpr; do not add --noVerify, which skips chopping
+gobra -i pkg/b.go@412 --printVpr
+```
+{% endif %}
+
+If your Silicon has `--recordProofQueries` (check `silicon --help`), it logs every solver query with member, source position, category, duration and outcome:
+
+```bash
+silicon --numberOfParallelVerifiers 1 --assertTimeout <ms> --recordProofQueries queries.csv file.vpr
+```
+
+Readings: `PathInfeasibility` dominating the count → path explosion; `Heap` dominating the time → heap obligations, very likely quantified permissions; a few slow `FunctionalCorrectness` queries at one position → one hard goal, at exactly that position.
+
+Without it, count from the prover log:
+
+```bash
+silicon --numberOfParallelVerifiers 1 --proverLogFile query file.vpr   # writes query-00.smt2
+grep -c '(check-sat)' query-00.smt2   # ≈ number of SMT queries
+grep -c '(push' query-00.smt2         # ≈ scopes opened: branches and scoped operations
+```
+
+## Instantiation profiling
+
+Use this when the classification points at quantifiers: divergence, out of memory, timings that swing between runs, huge instantiation counts.
+
+[SMTScope](https://github.com/viperproject/smt-scope) (`cargo install smt-scope`) analyses a Z3 trace. Bound the *producer*: a badly instantiating query writes tens of gigabytes of trace within minutes.
+
+```bash
+silicon --numberOfParallelVerifiers 1 --proverLogFile query file.vpr       # SMT-LIB log
+timeout 40 z3 trace=true proof=true trace-file-name=tr.log query-00.smt2  # 40 s of trace is plenty
+smt-scope stats tr.log -k 12      # instantiation counts per quantifier
+smt-scope redundancy tr.log       # duplicate ratios; flags multiplicative patterns
+```
+
+Tens of thousands of instantiations for a small member are normal; tens of millions are a blow-up. `redundancy` is the higher-signal command: it marks multiplicative patterns per quantifier and shows whether the blow-up comes from your quantifiers or from quantified permissions. A matching loop shows up in the first part of a trace, so a truncated trace is enough.
+
+Note **whose** quantifier loops. A user-written quantifier is fixable: change its trigger. A loop inside Z3's datatype theory or Silicon's built-in axiomatizations cannot be fixed from the source; recognize it and restructure around it.
+
+## Divergence
+
+A member that never finishes gives no output. Do not wait it out:
+
+1. Isolate the member.
+2. Bisect with `{{ syntax.cut }}`; the half that still hangs contains the cause.
+{% if syntax.outline %}
+3. Wrap the suspect region in an `outline` block with a contract. The region is then verified against its own contract, which often turns endless spinning into a precise error.
+{% else %}
+3. Move the suspect region into a lemma or helper method with its own contract. It is then verified against that contract alone, which often turns endless spinning into a precise error.
+{% endif %}
+4. Check for the frequent causes: a quantifier with a missing or overly broad trigger, a body that creates new trigger terms (matching loop), a sequence slice{% if fe == "gobra" %}, a reslicing `x[a:b]` (see the catalog reference){% endif %}{% if fe == "nagini" %}, an `{{ syntax.exists }}`{% endif %}.
+5. If the cause is still not visible, profile instantiations (above).
+{% if fe == "gobra" %}
+
+## Invalid triggers
+
+Gobra does not run Viper's consistency check, so a quantifier can carry a trigger that Silicon rejects. Z3 then effectively gets an untriggered quantifier, a classic cause of blow-ups, and nothing in Gobra's output says so. `--checkConsistency` exists but conflicts with `--config`. Instead, run Silicon on the dumped program; restricting it to a method that does not exist makes this a seconds-long check, since consistency is checked before anything is verified:
+
+```bash
+gobra -i <all package files> --printVpr --noVerify
+silicon --numberOfParallelVerifiers 1 --logLevel ERROR --includeMethods 'NoSuchMethod' pkg/file.go.vpr
+# "{ ... } is not a valid Trigger (file.vpr@811.17--813.58)"
+```
+
+Worth running once on any package with hand-written triggers. The usual cause is **interpreted arithmetic anywhere in the pattern**: `{&s[i-n:i][k]}` is rejected (subtraction in a slice bound), and so is `{seq(s)[lo+k]}`. Accepted: `{&s[:n][k]}`, `{&s[lo:hi][k]}`, and applications of program functions. The catalog reference shows the fix.
+
+Deleting a rejected trigger from the dumped `.vpr` to get past the consistency check does not distort the measurement much: a rejected pattern was never usable in the first place. Fix it in the source before drawing conclusions about that quantifier.
+{% endif %}

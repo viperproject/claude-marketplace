@@ -1,0 +1,201 @@
+{% set fe = frontend.id %}
+# Specification patterns in {{ frontend.name }}
+
+Complete contracts for operations that come up again and again. Each states the whole functional property, not just a bound, and reads only through the abstraction. Adapt the vocabulary to the data structure at hand.
+
+Contents:
+- [What each operation must state](#what-each-operation-must-state)
+- [Sortedness and permutation](#sortedness-and-permutation)
+- [Search](#search)
+- [Sort](#sort)
+- [Container operations](#container-operations)
+
+## What each operation must state
+
+| Operation | The contract must say |
+|---|---|
+| **Search** | the returned index holds the key when found; the key is absent when "not found" is returned; the input is unchanged |
+| **Sort** | the output is sorted **and** is a permutation of the input (same multiset); sortedness alone is satisfied by returning an empty or constant sequence |
+| **Insert / push** | the new abstraction is the old one plus the element, at the right position; size grows by exactly one |
+| **Remove / pop** | the returned element is the right one; the new abstraction is the old one without it; size shrinks by exactly one |
+| **Lookup / getter** | the result in terms of the abstraction; the structure is unchanged (best: take only a fraction, so it is framed for free) |
+| **Any mutation** | everything else is unchanged: other fields, other elements, the identity of referenced objects |
+
+Prefer one equality on the whole abstraction (`new == old ++ [x]`) over a list of partial properties ("contains `x`", "size grew by one", "the other elements are still there"): it is stronger, shorter, and cheaper to verify.
+
+## Sortedness and permutation
+
+{% if fe == "nagini" %}
+```python
+@Ghost
+@Pure
+def is_sorted(s: PSeq[int]) -> bool:
+    return Forall2(int, int, lambda i, j: (
+        Implies(0 <= i and i < j and j < len(s), s[i] <= s[j]), [[s[i], s[j]]]))
+```
+
+Permutation is multiset equality: `ToMS(s) == ToMS(t)`. `ToMS` is defined through how a sequence is built, not through indexing, so proofs of permutation reason about concatenations and updates rather than about individual indices.
+{% elif fe == "gobra" %}
+```go
+ghost
+decreases
+pure func Sorted(s seq[int]) bool {
+	return forall i, j int :: {s[i], s[j]} 0 <= i && i < j && j < len(s) ==> s[i] <= s[j]
+}
+```
+
+Permutation is multiset equality: `mset(s) == mset(t)`.
+{% else %}
+```viper
+function sorted(s: Seq[Int]): Bool
+{ forall i: Int, j: Int :: {s[i], s[j]} 0 <= i && i < j && j < |s| ==> s[i] <= s[j] }
+
+// Viper has no built-in sequence-to-multiset conversion; define one
+function toMS(s: Seq[Int]): Multiset[Int]
+  decreases |s|
+{ |s| == 0 ? Multiset[Int]() : toMS(s[..|s| - 1]) union Multiset(s[|s| - 1]) }
+```
+
+Permutation is multiset equality: `toMS(s) == toMS(t)`.
+{% endif %}
+
+Both pairs of indices in the sortedness quantifier get a joint trigger, so the quantifier fires only on pairs of elements that are actually mentioned.
+
+## Search
+
+{% if fe == "nagini" %}
+```python
+@ContractOnly
+def search(xs: List[int], key: int) -> int:
+    Requires(Acc(list_pred(xs), 1/2) and is_sorted(ToSeq(xs)))
+    Ensures(Acc(list_pred(xs), 1/2))
+    Ensures(-1 <= Result() and Result() < len(xs))
+    Ensures(Implies(Result() >= 0, xs[Result()] == key))
+    Ensures(Implies(Result() == -1, Forall(int, lambda i: (
+        Implies(0 <= i and i < len(xs), xs[i] != key), [[xs[i]]]))))
+```
+
+Absence is stated over indices: it is the form a loop invariant establishes directly, and turning it into a membership fact needs a lemma (see `{{ skills.errors }}`).
+{% elif fe == "gobra" %}
+```go
+preserves acc(a, 1/2)
+requires  Sorted(seq(a))
+ensures   -1 <= idx && idx < len(a)
+ensures   idx >= 0 ==> a[idx] == key
+ensures   idx == -1 ==> !(key elem seq(a))
+func Search(a []int, key int) (idx int)
+```
+{% else %}
+```viper
+method search(s: Seq[Int], key: Int) returns (idx: Int)
+  requires sorted(s)
+  ensures  -1 <= idx && idx < |s|
+  ensures  idx >= 0 ==> s[idx] == key
+  ensures  idx == -1 ==> !(key in s)
+```
+{% endif %}
+
+The input is read-only, so it takes a fraction and the caller keeps the rest: no "unchanged" clause is needed.
+
+## Sort
+
+{% if fe == "nagini" %}
+```python
+@ContractOnly
+def sort(xs: List[int]) -> None:
+    Requires(Acc(list_pred(xs)))
+    Ensures(Acc(list_pred(xs)))
+    Ensures(is_sorted(ToSeq(xs)))
+    Ensures(ToMS(ToSeq(xs)) == Old(ToMS(ToSeq(xs))))
+```
+{% elif fe == "gobra" %}
+```go
+preserves acc(a)
+ensures   Sorted(seq(a))
+ensures   mset(seq(a)) == old(mset(seq(a)))
+func Sort(a []int)
+```
+{% else %}
+```viper
+method sort(s: Seq[Int]) returns (r: Seq[Int])
+  ensures sorted(r)
+  ensures toMS(r) == toMS(s)
+```
+{% endif %}
+
+## Container operations
+
+A container exposes a predicate for its memory and an abstraction function for its contents; every operation is specified through the abstraction.
+
+{% if fe == "nagini" %}
+```python
+class Stack:
+    def __init__(self) -> None:
+        self.items: List[int] = []
+
+@Predicate
+def stack(st: Stack) -> bool:
+    return Acc(st.items) and list_pred(st.items)
+
+@Pure
+def view(st: Stack) -> PSeq[int]:
+    Requires(stack(st))
+    return Unfolding(stack(st), ToSeq(st.items))
+
+@ContractOnly
+def push(st: Stack, x: int) -> None:
+    Requires(stack(st))
+    Ensures(stack(st) and view(st) == Old(view(st)) + PSeq(x))
+
+@ContractOnly
+def pop(st: Stack) -> int:
+    Requires(stack(st) and len(view(st)) > 0)
+    Ensures(stack(st))
+    Ensures(Result() == Old(view(st))[len(Old(view(st))) - 1])
+    Ensures(view(st) == Old(view(st)).take(len(Old(view(st))) - 1))
+```
+{% elif fe == "gobra" %}
+```go
+type Stack struct {
+	elems []int
+}
+
+pred (s *Stack) Mem()
+
+ghost
+requires s.Mem()
+decreases
+pure func (s *Stack) View() seq[int]
+
+requires s.Mem()
+ensures  s.Mem() && s.View() == old(s.View()) ++ seq[int]{x}
+func (s *Stack) Push(x int)
+
+requires s.Mem() && len(s.View()) > 0
+ensures  s.Mem()
+ensures  x == old(s.View())[len(old(s.View()))-1]
+ensures  s.View() == old(s.View())[:len(old(s.View()))-1]
+func (s *Stack) Pop() (x int)
+```
+{% else %}
+```viper
+field items: Seq[Int]
+predicate Stack(st: Ref) { acc(st.items) }
+
+function view(st: Ref): Seq[Int]
+  requires Stack(st)
+{ unfolding Stack(st) in st.items }
+
+method push(st: Ref, x: Int)
+  requires Stack(st)
+  ensures  Stack(st) && view(st) == old(view(st)) ++ Seq(x)
+
+method pop(st: Ref) returns (x: Int)
+  requires Stack(st) && |view(st)| > 0
+  ensures  Stack(st)
+  ensures  x == old(view(st))[|old(view(st))| - 1]
+  ensures  view(st) == old(view(st))[..|old(view(st))| - 1]
+```
+{% endif %}
+
+`Pop` indexes the **pre-state** abstraction: the position is a pre-state position, and the post-state abstraction is shorter.
