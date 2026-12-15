@@ -114,7 +114,7 @@ def increment(self: Counter) -> None:
     self.count = self.count + 1
 ```
 
-`Old` of a reference-typed expression yields the old *reference*, not a snapshot of the object's contents. A container field still holds the same object after a call, so `self.xs == Old(self.xs)` compares a reference with itself and states nothing about the contents.
+`Old` of a reference-typed expression yields the old *reference*, not a snapshot of the object's contents. A container field still holds the same object after a call, so `self.xs == Old(self.xs)` compares a reference with itself and states nothing about the contents. `Old` only relates to the heap. A local always gives its current value.
 
 ## Permissions
 
