@@ -15,10 +15,10 @@ from nagini_contracts.contracts import *
 
 class Node:
     def __init__(self, value: int, next_node: Optional['Node']) -> None:
-        Ensures(Acc(self.value) and self.value == value)
-        Ensures(Acc(self.next) and self.next is next_node)
         self.value = value
         self.next = next_node
+        Ensures(Acc(self.value) and self.value == value)
+        Ensures(Acc(self.next) and self.next is next_node)
 
 @Predicate
 def lseg(node: Optional[Node]) -> bool:
@@ -45,7 +45,7 @@ def find(head: Optional[Node], target: int) -> bool:
     else:
         result = False
 
-    # ERROR: Fold might fail. There might be insufficient permission to access Acc(node.value)
+    # ERROR: Fold might fail. There might be insufficient permission to access node.value.
     Fold(lseg(head))
     return result
 
@@ -54,7 +54,7 @@ def find(head: Optional[Node], target: int) -> bool:
 ### Error Message
 
 ```
-Fold might fail. There might be insufficient permission to access Acc(node.value). (find.py@31.5)
+Fold might fail. There might be insufficient permission to access node.value. (find.py@37.5)
 ```
 
 ### Diagnosis
@@ -81,26 +81,48 @@ This confirms the loop consumes `head`'s permissions without preserving them. Ea
 
 ### Fix
 
-This requires a more complex traversal pattern that accumulates a prefix. In Nagini, a recursive approach is often simpler for linked lists:
+A segment predicate `seg(head, p)` holds the permissions of the traversed prefix, from `head` up to but excluding `p`. A lemma extends the segment by one node in each iteration, and another joins it with the rest of the list after the loop. Both recurse over the segment until it is empty (proof-techniques: Structural Induction); their bodies and termination measures (a ghost `seg_len` over `seg`) are omitted here.
 
 ```python
+@Predicate
+def seg(start: Optional[Node], end: Optional[Node]) -> bool:
+    return Implies(start is not end,
+                   start is not None and Acc(start.value) and Acc(start.next) and seg(start.next, end))
+
+@Ghost
+def seg_append(start: Optional[Node], last: Node, nxt: Optional[Node]) -> None:
+    Requires(seg(start, last))
+    Requires(Acc(last.value) and Acc(last.next) and last.next is nxt)
+    Requires(Implies(nxt is not None, Acc(nxt.value)))   # full permission: nxt is outside the segment
+    Ensures(seg(start, nxt))
+    Ensures(Implies(nxt is not None, Acc(nxt.value)))
+    ...
+
+@Ghost
+def seg_close(start: Optional[Node], end: Optional[Node]) -> None:
+    Requires(seg(start, end) and lseg(end))
+    Ensures(lseg(start))
+    ...
+
 def find(head: Optional[Node], target: int) -> bool:
-    Requires(lseg(head))
-    Ensures(lseg(head))
-    Ensures(Result() == lseg_contains(head, target))
+    ...
+    p: Optional[Node] = head
+    Fold(seg(head, p))                       # ADDED: the empty prefix
 
-    if head is None:
-        return False
-
-    Unfold(lseg(head))
-    if head.value == target:
-        Fold(lseg(head))
-        return True
-
-    result = find(head.next, target)
-    Fold(lseg(head))
+    while p is not None and p.value != target:
+        Invariant(seg(head, p))              # ADDED
+        Invariant(Implies(p is not None, Acc(p.value) and Acc(p.next) and lseg(p.next)))  # the two old invariants in one
+        next_p: Optional[Node] = p.next
+        Unfold(lseg(next_p))
+        seg_append(head, p, next_p)          # ADDED
+        p = next_p
+    ...
+    Fold(lseg(p))                            # in place of Fold(lseg(head))
+    seg_close(head, p)                       # ADDED
     return result
 ```
+
+When `p` is `None`, `lseg(p)` folds from nothing, so `Fold(lseg(p))` and `seg_close` need no guard; wrapping them in `if p is not None:` would add a branch over a regular condition.
 
 ---
 

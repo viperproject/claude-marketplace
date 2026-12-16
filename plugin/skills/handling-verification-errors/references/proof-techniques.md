@@ -73,8 +73,9 @@ def lemma_chained(params: Type) -> None:
 To prove `forall i :: P(i)`, iterate and call per-element lemmas:
 
 ```python
-k: int = 0
+k: GInt = 0
 while k < size:
+    Invariant(MustTerminate(size - k))
     Invariant(0 <= k and k <= size)
     Invariant(Forall(int, lambda j: (
         Implies(0 <= j and j < k, P(j)),

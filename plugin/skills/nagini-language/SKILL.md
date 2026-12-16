@@ -13,9 +13,9 @@ Three companion skills carry the methodology: load `handling-verification-errors
 ## Verification tools
 
 Verification runs through the `nagini` MCP server.
-If a `mcp__nagini__` tool call fails with "No such tool available", load the tools with `ToolSearch("select:mcp__nagini__verify_method,mcp__nagini__verify_snippet,mcp__nagini__cancel,mcp__nagini__flush_cache")` and retry. If the tools are still unavailable, do not fall back to the `nagini` CLI: diagnose with the plugin README.md and walk the user through the fix. The server spawns once at Claude Code startup with its launch environment, so most fixes require restarting Claude Code.
+If a `mcp__nagini__` tool call fails with "No such tool available", load the tools with `ToolSearch("select:mcp__nagini__verify_method,mcp__nagini__verify_snippet,mcp__nagini__cancel,mcp__nagini__flush_cache")` and retry. If the tools are still unavailable, do not fall back to the `nagini` CLI.
 
-- `mcp__nagini__verify_method(path, methods)` — the verification tool. `path` must be absolute. `methods` is a list of member names: a bare function name, `ClassName.method_name`, or `ClassName` (all its methods). Verify only what you are working on: the one method while iterating on it, and when several methods need (re-)checking, pass them as one list in a single call. Do not verify every member of a large module at once while working: such a run carries the whole module's context and costs far more than its members one by one.
+- `mcp__nagini__verify_method(path, methods)` — the verification tool. `path` must be absolute. `methods` is a list of member names: a bare function name, `ClassName.method_name`, `ClassName` (all its methods), or `__main__` (the module's top-level statements, with those of the modules it imports). Verify only what you are working on: the one method while iterating on it, and when several methods need (re-)checking, pass them as one list in a single call. Do not verify every member of a large module at once while working: such a run carries the whole module's context and costs far more than its members one by one.
 - `mcp__nagini__verify_snippet(code)` — verify inline code without creating a file.
 
 <!-- if diagnostics -->

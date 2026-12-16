@@ -25,7 +25,7 @@ def foo(x: int, y: Optional[MyClass]) -> bool:
     ...
 ```
 
-For local variables, use modern Python annotation syntax — NOT legacy `# type:` comments:
+Local variable annotations use the modern Python syntax — NOT legacy `# type:` comments:
 
 ```python
 # Correct:
@@ -180,9 +180,10 @@ Unfolded permissions are only available inside the `Unfolding(...)` expression i
 
 ## Pure Functions
 
-Functions used in specifications must be marked `@Pure`:
+Functions used in specifications must be marked `@Pure`. One written only for specifications and other ghost code should also be `@Ghost`, so that erasing the ghost code removes it:
 
 ```python
+@Ghost
 @Pure
 def length(lst: MyList) -> int:
     Requires(my_list_pred(lst))
@@ -333,6 +334,7 @@ Forall(streams, lambda k: (Acc(streams[k].weight), []))
 Every QP carries a proof obligation the plain quantifiers do not have: the receiver expression must be **injective** — distinct values of the bound variable must denote distinct objects. If this cannot be proven, verification will fail (`qp.not.injective`). For a QP over container elements this means distinct keys/indices map to distinct objects. Often, you can state it as a pure function and require it alongside the QP:
 
 ```python
+@Ghost
 @Pure
 def streams_injective(streams: Dict[int, Stream]) -> bool:
     Requires(Acc(dict_pred(streams), 1 / 100))
@@ -354,7 +356,7 @@ A Nagini program has two layers: the regular Python program, and ghost code that
 - `Unfolding(P, e)` and `Reveal(e)` wrapped around a (possibly non-ghost) expression `e`: Erasing the wrappers leaves just `e`.
 - The `nagini_contracts` import and every Nagini decorator.
 
-Ghost code must provably terminate: a `@Ghost` method needs `Requires(MustTerminate(measure))` (see Termination), a `@Ghost @Pure` function proves termination via `Decreases`.
+Ghost code must provably terminate: a `@Ghost` method needs `Requires(MustTerminate(measure))` (see Termination), a `@Ghost @Pure` function proves termination via `Decreases`, and a ghost loop needs `Invariant(MustTerminate(measure))`.
 
 ### Ghost types
 
@@ -392,7 +394,7 @@ def counted_sum(l: List[int]) -> Tuple[int, GIdx]:
 
 ### `@Ghost` functions and classes
 
-`@Ghost` marks a whole def (or class) as ghost. A def whose result depends on ghost inputs must be ghost, since a regular result may not depend on a ghost value: a `@Pure` function over a `PSeq` is `@Ghost @Pure`, as is one whose body uses a specification construct (`Forall`, `Implies`, `Old`) even over regular arguments, a lemma over ghost values is `@Ghost` with `MustTerminate`. A bare call to a `@Ghost` function in a regular body is a ghost statement.
+`@Ghost` marks a whole def (or class) as ghost. A def whose result depends on ghost inputs must be ghost, since a regular result may not depend on a ghost value: a `@Pure` function over a `PSeq` is `@Ghost @Pure`, as is one whose body uses a specification construct (`Forall`, `Implies`, `Old`) even over regular arguments, a lemma over ghost values is `@Ghost` with `MustTerminate`. A bare call to a `@Ghost` function in a regular body is a ghost statement; its result is a ghost value, which regular code cannot use.
 
 ### Ghost expressions and control-flow
 
@@ -497,7 +499,7 @@ As opposed to user-defined predicates, the built-in predicates do not require fo
 
 ### Mutators
 
-Modeled list mutators: `append`, `extend`, `insert`, `remove`, `reverse`, `copy`, `xs[i] = v`, `xs.pop()` (no-argument form only), `del xs[i]`, and `del xs[i:j]` (any bound may be omitted or negative; no step). For `xs.pop(i)`, capture `xs[i]` and write `del xs[i]` instead. Modeled dict mutators: `d[k] = v`, `d.pop(k)` (no-default form only), `del d[k]`. Modeled set mutators: `add`, `remove`, `clear`. `list.sort`, `list.clear`, and `list.count` are not modeled. `pop`/`del` require a non-empty list, an in-range index, or a present key — the same obligations as the equivalent read.
+Modeled list mutators: `append`, `extend`, `insert`, `remove`, `reverse`, `copy`, `xs[i] = v`, `xs.pop()` (no-argument form only), `del xs[i]`, and `del xs[i:j]` (any bound may be omitted or negative; no step). Modeled dict mutators: `d[k] = v`, `d.pop(k)` (no-default form only), `del d[k]`. Modeled set mutators: `add`, `remove`, `clear`. `xs.pop(i)`, `list.sort`, `list.clear`, and `list.count` are not modeled. `pop`/`del` require a non-empty list, an in-range index, or a present key — the same obligations as the equivalent read.
 
 Every mutator's contract entails the corresponding mutation on the pure view:
 
@@ -537,10 +539,12 @@ Nagini ships verified contracts for many Python built-ins, usable directly in sp
 | Use this | Don't write |
 |----------|-------------|
 | `abs(x)`, `abs(a - b)` | `abs_diff(a, b)`, custom `abs` |
-| `max(a, b)`, `min(a, b)` | `max_of(a, b)`, `min_of(a, b)` |
+| `max(a, b, c)`, `min(a, b)` of ints, any number of them; `max(xs)`, `min(xs)` of a non-empty `List[int]` | `max_of(a, b)`, `min_of(a, b)`, a loop for a list's largest |
 | `len(xs)` | `list_len(xs)`, manual length recursion over a list/PSeq |
 | `x in xs` (`List`, `PSeq`, `PSet`) | custom `contains(xs, x)`, existential over indices |
 | `xs[i]`, `xs.take(n)`, `xs.drop(n)`, `xs + ys` (`PSeq`) | manual sequence rebuild via recursion |
+
+`max(xs)` is known to be at least every `xs[i]` (`min(xs)` at most) and `max(xs) in xs`, but no index of it reaches a `Forall`: every `xs[k] >= 0` does not give `min(xs) >= 0`. Of floats or other types, `max` and `min` fail their precondition.
 
 ## Integers
 
@@ -572,12 +576,12 @@ def h(x: int, y: int) -> None:
 
 `int` is unbounded: arithmetic (`+`, `-`, `*`, `//`, `%`) has no size limits and needs no configuration. Two constructs do have limits:
 
-**Bitwise operations** on `int` are encoded through fixed-width bitvectors sized by the verifier's bitops width (default 8; set at launch via `--int-bitops-size` or with the `configure` tool's `intBitopsSize`). `&`, `|`, `^` require both operands in `[-(2**N), 2**N - 1]` on every application; shifts require a non-negative count and require the operand range only when the count exceeds 64. Out-of-range operands fail with a bare precondition error on the bitwise expression (the message does not name the flag). The arithmetic forms are unbounded and need no flag: `x & (2**k - 1)` is `x % 2**k`, `x >> k` is `x // 2**k`, `x << k` is `x * 2**k` (exact equalities for all ints).
+**Bitwise operations** on `int` are encoded through fixed-width bitvectors sized by the verifier's bitops width (8, unless the task states another). `&`, `|`, `^` require both operands in `[-(2**N), 2**N - 1]` on every application; shifts require a non-negative count and require the operand range only when the count exceeds 64. Out-of-range operands fail the bitwise expression's precondition. The arithmetic forms are unbounded: `x & (2**k - 1)` is `x % 2**k`, `x >> k` is `x // 2**k`, `x << k` is `x * 2**k` (exact equalities for all ints).
 
-**Power expressions**: `**` with a constant exponent is evaluated by unrolling one step per solver instantiation, so only small exponents evaluate (tens, not hundreds); with a symbolic exponent it is essentially opaque without manual lemmas. Exponents must be non-negative. Write large constants as numeral literals (decimal or hex), in code and contracts alike:
+**Power expressions**: `**` with a constant exponent is evaluated by unrolling one step per solver instantiation, so only small exponents evaluate (tens, not hundreds); with a symbolic exponent it is essentially opaque without manual lemmas. Exponents must be non-negative. Write large constants in specifications as numeral literals (decimal or hex):
 
 ```python
-MASK64 = 0xFFFFFFFFFFFFFFFF  # == 2**64 - 1; written as `2**64 - 1` it stays an opaque term
+Requires(x < 0x10000000000000000000000000000000000000000000000000000000000000000)  # == 2**256; written as `2**256` it stays an opaque term
 ```
 
 ## Loops
@@ -601,13 +605,22 @@ while i < n:
 ```
 
 ### `for` loops
-If at all possible, prefer `while` loops over `for` loops. Write `while i < len(xs)` for a list, a range, or anything else that has an index, even where a `for` loop reads more naturally. Use a `for` loop only for a container without an index.
-
 `for x in c` walks `ToSeq(c)`. The loop needs at least 1/10 of the container's permission. It automatically keeps a fraction of it as an invariant. So you can read `c` in the body and the other invariants for free, and writing it is impossible because a portion of the permission is not available.
 
 `x` is assigned only when `c` is non-empty: guard invariants about it with `Implies(len(c) > 0, ...)`.
 
-`Previous(x)` is the `PSeq` of the values `x` took in the completed iterations. Be careful with it, use of `y in Previous(x)` inside a quantifier can make the verifier diverge.
+`Previous(x)` is the `PSeq` of the values `x` took in the completed iterations. Be careful with it, use of `y in Previous(x)` inside a quantifier can make the verifier diverge. `len(Previous(x))` counts the completed iterations, so in the body `x == ToSeq(c)[len(Previous(x))]`, and in `for i in range(a, b)` the current `i` is `a + len(Previous(i))`. State the invariants over the completed prefix:
+
+```python
+total = 0
+for x in items:
+    Invariant(total == sum_up_to(items, len(Previous(x))))
+    total += x
+```
+
+The bounds of a `range` are evaluated once, before the loop. When they read the heap (`range(len(xs))`), the body cannot relate them to the current heap: record the value in a ghost local before the loop and carry it as an invariant (`n: GInt = len(xs)`, then `Invariant(len(xs) == n)`). Nagini requires `a <= b` for `range(a, b)`, though Python gives an empty range otherwise.
+
+Leaving a `for` loop early is a known limitation (see the limitations reference).
 
 ## Termination
 
@@ -637,11 +650,11 @@ def factorial(n: int) -> int:
     return n * factorial(n - 1)
 ```
 
-Decreases clauses can also contain a boolean *condition* (`Decreases(measure, condition)` as second argument. The measure is only checked when the condition holds). The condition is a guard, not a second measure component — there is no lexicographic tuple form.
+The measure is a single expression: there is no lexicographic tuple form.
 
 Every `@Pure` function called from a function with a `Decreases` needs to prove termination as well. A non-recursive function (which terminates trivially) needs to be annotated with `Decreases(1)`.
 
-For a `@Pure` function recursing over a heap predicate, the measure can be the predicate instance. The recursive call must then sit inside an `Unfolding` of that same instance. If the predicate guards its recursion (e.g. `Implies(l.next is not None, MyList(l.next))`), guard the call with the same condition. The parameter must not be `Optional`: if the recursive call can pass `None`, the callee's measure predicate does not exist and the termination check fails.
+For a `@Pure` function recursing over a heap predicate, the measure can be the predicate instance. The recursive call must then sit inside an `Unfolding` of that same instance. If the predicate guards its recursion (e.g. `Implies(l.next is not None, MyList(l.next))`), guard the call with the same condition. If the predicate cannot hold for `None` (its body reads the parameter's fields unguarded), the parameter must not be `Optional`: a recursive call that can pass `None` has no measure predicate, and the termination check fails.
 
 ### `MustTerminate` — non-pure methods and loops
 
@@ -695,7 +708,7 @@ Ensures(Let(x + 1, bool, lambda v: v > 0 and v < 100))
 
 ### Exsures
 
-`Exsures` can name `Exception` itself or any builtin `Exception` subclass (`ValueError`, `KeyError`, ...); builtins are modeled as opaque subclasses of `Exception`, raised via `raise ValueError` or `raise ValueError()` (a message argument is accepted but not modeled). To carry data on the exception, use a module-defined `Exception` subclass:
+`Exsures` can name `Exception` itself or any builtin `Exception` subclass (`ValueError`, `KeyError`, ...); builtins are modeled as opaque subclasses of `Exception`, raised via `raise ValueError` or `raise ValueError()` (a message argument is accepted but not modeled). A module-defined `Exception` subclass can carry data on the exception:
 
 ```python
 class DivisionError(Exception):

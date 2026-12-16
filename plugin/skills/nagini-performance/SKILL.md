@@ -26,7 +26,7 @@ The vocabulary of a project is the biggest lever for performance. The `@Contract
 ## Diagnosis
 
 <!-- if diagnostics -->
-*Encoding or proving?* `timings` gives the seconds per pipeline phase. If `translate` or `chop` dominates `verify`, the cause is encoding: shrink or split the member.
+*Encoding or proving?* `timings` gives the seconds per pipeline phase. If `translate` or `chop` dominates `verify`, the cause is encoding: shrink the member's ghost code, moving proof steps into lemmas.
 
 *Whole-run Timeouts* The result's `members` says how far each member got: `passed` and `failed` ones finished (a failed one's errors are reported beside the timeout), the time went into the `inFlight` ones, and `notStarted` ones were never reached. The `TimeoutOccurred` diagnostic's `debug` payload carries `inFlight` (member, source line, kind and running time of each unfinished check), `slowestChecks` (the longest completed checks with their line, answer, reason and instantiation count) and `memberCheckTotals` (checks and milliseconds per member). One long in-flight or slow check is a single expensive query at that line: context or instantiation. Many short checks adding up in `memberCheckTotals` is a path explosion. Confirm with an `Assert(False)` before the named line: the run should then complete quickly.
 <!-- else -->
@@ -56,7 +56,7 @@ The vocabulary of a project is the biggest lever for performance. The `@Contract
 ## Raising budgets
 Raised budgets are probes, not fixes. On a whole-run timeout, a single 2x `--timeout` re-run is a fair probe; beyond 2x more budget rarely helps. For a single budget-bound check, up to 10x the default `assertTimeout` is an acceptable fix if the check closes within it. Beyond these limits, try to decompose rather than re-budgeting.
 
-Try to keep escalations temporary: after the change it motivated, apply the fix catalog until the standard budgets carry it again. A member that can only iterate under escalated budgets will drag the rest of the verification down permanently: every later check of that member, and every verification of the module around it, runs slower from then on. Early in a program, while its shape can still change cheaply, restructuring is almost always the better trade. 
+Try to keep escalations temporary: after the change it motivated, apply the fix catalog until the standard budgets carry it again. A member that can only iterate under escalated budgets will drag the rest of the verification down permanently: every later check of that member, and every verification of the module around it, runs slower from then on. Early on, while the specifications can still change cheaply, restructuring them is almost always the better trade. 
 
 Only for a very large or complex programs (for example more than 1,000 lines of code and spec), it may be necessary to leave members above the defaults after the fix catalog has been applied. There, a member that then verifies within 2x `--timeout` and 100x `assertTimeout` may stay at those budgets: record which members and which budgets in the log.
 <!-- end -->
@@ -75,7 +75,6 @@ Only for a very large or complex programs (for example more than 1,000 lines of 
 - **One heap per contract.** Phrase postconditions against the current state wherever possible; every `Old(...)` equality over a container or representation puts two families of terms plus the bridge between them into each obligation. Read-only state framed via fractions needs no `Old` clause at all.
 - **Recursive instead of quantified.** A recursive pure-function definition needs no trigger; a `Forall`-based definition needs a well-chosen trigger and joins the instantiation search of every obligation that mentions it.
 - **Move proof steps into a lemma.** A lemma's proof context is exactly its precondition, and its facts reach the caller only through its postcondition.
-- **Split large methods**; extract inner loops into helper methods with contracts.
 
 #### Triggers
 
@@ -88,8 +87,8 @@ Every instantiation adds terms to every later query; these entries keep quantifi
 ### Cut symbolic paths
 
 - **Split branchy predicates.** A predicate body with N `Implies`-guarded conjuncts forks 2^N symbolic paths at every unfold site. Move each guarded part into its own predicate, unfolded on demand.
-- **Split flat `elif` chains** across two or more helper functions — a many-branch body can fail its own postcondition as a hard incompleteness, not only as a timeout.
-- **One lemma per disjunct.** Split a lemma precondition of the form `A or B` into one lemma per disjunct, selected at the call site by `if`. A disjunctive goal gives the solver no branch to take; each disjunct on its own path is a one-step goal.
+- **Split flat `elif` chains** of a specification function across two or more helper functions — a many-branch body can fail its own postcondition as a hard incompleteness, not only as a timeout.
+- **One lemma per disjunct.** Split a lemma precondition of the form `A or B` into one lemma per disjunct, selected at the call site by an `if` over a ghost condition. A disjunctive goal gives the solver no branch to take; each disjunct on its own path is a one-step goal.
 - **Replace `Exists()` with an explicit witness** — a witness variable or a pure function returning it (see the `nagini-language` limitations reference).
 
 ## While iterating

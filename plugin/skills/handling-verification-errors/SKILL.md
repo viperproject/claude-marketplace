@@ -1,6 +1,6 @@
 ---
 name: handling-verification-errors
-description: Nagini debugging and error handling reference. Provides strategies for interpreting Nagini error messages, diagnosing verification failures, and iterating on specs and code to fix issues. Use this skill when you encounter verification errors in Nagini and need to understand and resolve them.
+description: Nagini debugging and error handling reference. Provides strategies for interpreting Nagini error messages, diagnosing verification failures, and iterating on specs and proofs to fix issues. Use this skill when you encounter verification errors in Nagini and need to understand and resolve them.
 ---
 
 # Guiding Principle
@@ -66,7 +66,7 @@ To pick candidate intermediate facts to probe with, use the patterns below. You 
 | `if B { ... } else {` `  assert P; ...` `}` | `assert !B ==> P;` |
 | `if B { ... } else { ... }` `assert P;` | push `assert P;` to end of **each** branch |
 | `assert A == C;` across a call | chain: `assert A == B;` then call then `assert B == C;` |
-| `Assert(Implies(A, B))` | `if A: Assert(B)` |
+| `Assert(Implies(A, B))` | `c: GBool = A`, then `if c: Assert(B)` (with a ghost condition the branch is ghost code, which erasure removes) |
 | `assert A && B;` | `assert A;` `assert B;` |
 | `ensures P ==> Q` on a method | change to `requires P` `ensures Q` |
 | `assert forall i \| 0 < i <= m :: P(i);` | split: `assert forall i \| 0 < i < m :: P(i);` and `assert P(m);` |
@@ -108,7 +108,7 @@ To pick candidate intermediate facts to probe with, use the patterns below. You 
 | List / Sequence concatenation | `Assert(s + t == u)` |
 | List as sequence | `Assert(ToSeq(xs) == s)` |
 | Set operations | `Assert(s - t == u)` |
-| Multiset count | `Assert(s.count(x) == n)` |
+| Multiset count | `Assert(m.num(x) == n)` |
 
 To probe a predicate's contents: unfold, assert individual properties and nested predicates, then fold back. Always restore the predicate.
 
@@ -277,18 +277,18 @@ When the body needs real proof machinery, consult `references/proof-techniques.m
 There are three possible outcomes:
 
 - **Nothing required.** The reduced context proved the failing fact for free. Promote the candidate to a lemma and apply it in the original method.
-- **Just asserts.** A flat sequence of `Assert(...)` statements (or non-recursive lemma calls) makes the body verify. Try inlining them at the failure site in the original method. If that verifies, no lemma is needed — delete the candidate file. If not, promote to a lemma and call it.
+- **Just asserts.** A flat sequence of `Assert(...)` statements (or non-recursive lemma calls) makes the body verify. Try inlining them at the failure site in the original method. If that verifies, no lemma is needed. If not, promote to a lemma and call it.
 - **Real proof machinery.** The body needs induction, fuel decrement, `Unfolding`, case analysis, or recursive lemma calls. Promote to a lemma and call it from the original method.
 
 ### Lemma promotion procedure
 
 Promotion is mostly mechanical: the candidate is already a verified, lemma-shaped function. This step just gives it a permanent home.
 
-**File conventions.** Lemmas live in a separate file `lemma_<lemma_name>.py` (same directory as the source) and are imported into the original file. If the lemma needs predicates or pure functions defined in the source file, extract those shared definitions into a `<source_file_name>_definitions.py` file first (to avoid circular imports) and have both files import from it. Check whether a `_definitions.py` file already exists before creating a new one.
+**File conventions.** Lemmas live in a separate file `lemma_<lemma_name>.py` (same directory as the source) and are imported into the original file. If the lemma needs predicates or ghost functions defined in the source file, move those into a `<source_file_name>_definitions.py` file first (to avoid circular imports) and have both files import from it. Check whether a `_definitions.py` file already exists before creating a new one. A lemma that needs a function of the program itself stays in the source file: the program's own functions do not move.
 **Contract interface.** Phrase the contract so that instantiation lands on the caller's exact goal terms. Often it is better to take those expressions as parameters instead of baking their values in as constants: a conclusion over a constant leaves the caller to rewrite its term into that shape in its own, expensive context. The same principle cuts the other way: every heavy term the contract mentions must be proven or is re-imported at each call site.
 
 **Procedure.**
-1. Rename the candidate `<method>_repro.py` to `lemma_<lemma_name>.py`. 
+1. Write the candidate into `lemma_<lemma_name>.py`.
 By default the lemma is a `@Ghost` method. Use `@Ghost @Pure` with `Decreases` only if the lemma must be invoked from a pure context (inside another `@Pure` function, a predicate body, or any other place that admits only pure expressions).
 2. Import the lemma into the source file and invoke it where the missing step is. Continue verifying the original method.
 
@@ -343,21 +343,21 @@ Proof-technique templates for lemma bodies — structural induction, case analys
 
 Quick-reference for mapping a verification error or symptom to its likely cause and concrete fix. The strategies above remain the disciplined approach; this table only catalogs symptom→cause→fix pairs and assumes you have already isolated the failing assertion.
 
-| Symptom | Common causes | Fix with code edits | Fix annotations only |
-|---|---|---|---|
-| "Postcondition might not hold" | **Self-framing**: value postcondition appears before `Acc()` for that field; **missing Fold**: predicate postcondition needs `Fold()` before return; **weak invariant**: loop doesn't carry enough info to the postcondition | Reorder `Acc()` before value postconditions, add `Fold()` before return, strengthen loop invariants | Same; also check that `Acc()` precedes every field reference in `Ensures` |
-| "Insufficient permission to access {field}" | **Predicate not unfolded**: permission is inside a folded predicate; **consumed by fold**: `Fold(pred(x))` consumed `Acc(x.field)`; **consumed by call**: callee took permission but didn't return it; **not in loop invariant**: permission dropped on back-edge | Add `Acc()` to precondition or loop invariant; add `Unfold` before access | Same |
-| "Fold might fail" | Missing field permission; missing nested predicate instance; value constraint not yet established | Establish all required permissions and constraints before `Fold` | Add assertions to establish predicate body; adjust predicate definition if a component is missing |
-| "Unfold might fail" | The predicate instance is not held at this point (never acquired, or already consumed) | Ensure the predicate instance exists before `Unfold` | Same |
-| "Contract might not be well-formed" | Postcondition or precondition references a field without a preceding `Acc()` for it (self-framing violation) | Reorder or add `Acc()` in contracts so every `Acc(x.f)` precedes any expression that reads `x.f` | Same |
-| "Predicate body might not be well-formed" | Predicate definition reads a field without `Acc()` for it | Fix the predicate definition so each field access has a corresponding `Acc()` | Same |
-| Loop invariant not established (fails before loop) | Invariant is false or permissions are absent before the loop starts | Establish invariant before loop or adjust initialization | Adjust invariant to match pre-loop state; add `Fold`/`Assert` before loop |
-| Loop invariant not preserved (fails at end of body) | Missing update in loop body; inductive step needs a lemma | Strengthen invariant or fix loop body | Strengthen or weaken invariant; add `Fold`/`Unfold` inside loop body |
-| "Precondition might not hold" / call might fail | Caller doesn't establish what the callee requires | Establish the missing precondition before the call | Same |
-| Method verifies but caller fails | Postcondition too weak — caller needs a guarantee the method doesn't provide | Strengthen postcondition | Same |
+| Symptom | Common causes | Fix |
+|---|---|---|
+| "Postcondition might not hold" | **Self-framing**: value postcondition appears before `Acc()` for that field; **missing Fold**: predicate postcondition needs `Fold()` before return; **weak invariant**: loop doesn't carry enough info to the postcondition | Reorder `Acc()` before value postconditions (every field reference in `Ensures` needs a preceding `Acc()`), add `Fold()` before return, strengthen loop invariants |
+| "Insufficient permission to access {field}" | **Predicate not unfolded**: permission is inside a folded predicate; **consumed by fold**: `Fold(pred(x))` consumed `Acc(x.field)`; **consumed by call**: callee took permission but didn't return it; **not in loop invariant**: permission dropped on back-edge | Add `Acc()` to precondition or loop invariant; add `Unfold` before access |
+| "Fold might fail" | Missing field permission; missing nested predicate instance; value constraint not yet established | Establish all required permissions and constraints before `Fold`, asserting each component of the predicate body; adjust the predicate definition if a component is missing |
+| "Unfold might fail" | The predicate instance is not held at this point (never acquired, or already consumed) | Ensure the predicate instance exists before `Unfold` |
+| "Contract might not be well-formed" | Postcondition or precondition references a field without a preceding `Acc()` for it (self-framing violation) | Reorder or add `Acc()` in contracts so every `Acc(x.f)` precedes any expression that reads `x.f` |
+| "Predicate body might not be well-formed" | Predicate definition reads a field without `Acc()` for it | Fix the predicate definition so each field access has a corresponding `Acc()` |
+| Loop invariant not established (fails before loop) | Invariant is false or permissions are absent before the loop starts | Adjust the invariant to match the pre-loop state; add `Fold`/`Assert` before the loop |
+| Loop invariant not preserved (fails at end of body) | The invariant does not track an update of the loop body; inductive step needs a lemma | Strengthen or weaken the invariant; add `Fold`/`Unfold` or a lemma call inside the loop body |
+| "Precondition might not hold" / call might fail | Caller doesn't establish what the callee requires | Establish the missing precondition before the call |
+| Method verifies but caller fails | Postcondition too weak — caller needs a guarantee the method doesn't provide | Strengthen postcondition |
 <!-- if diagnostics -->
-| Fact about a field/container provable before a call, unprovable after it (`state.store` shows the value re-assigned across the call) | Callee's `Ensures` re-grants permission to the location without stating value/content preservation — the call havocs it | Add the frame condition to the callee's `Ensures` (e.g. `ToSeq(x.xs) == Old(ToSeq(x.xs))`) | Report as a contract weakness — a missing frame condition cannot be recovered caller-side |
+| Fact about a field/container provable before a call, unprovable after it (`state.store` shows the value re-assigned across the call) | Callee's `Ensures` re-grants permission to the location without stating value/content preservation — the call havocs it | Add the frame condition to the callee's `Ensures` (e.g. `ToSeq(x.xs) == Old(ToSeq(x.xs))`); if the contracts are given, report it as a contract weakness — a missing frame condition cannot be recovered caller-side |
 <!-- else -->
-| Fact about a field/container provable before a call, unprovable after it | Callee's `Ensures` re-grants permission to the location without stating value/content preservation — the call havocs it | Add the frame condition to the callee's `Ensures` (e.g. `ToSeq(x.xs) == Old(ToSeq(x.xs))`) | Report as a contract weakness — a missing frame condition cannot be recovered caller-side |
+| Fact about a field/container provable before a call, unprovable after it | Callee's `Ensures` re-grants permission to the location without stating value/content preservation — the call havocs it | Add the frame condition to the callee's `Ensures` (e.g. `ToSeq(x.xs) == Old(ToSeq(x.xs))`); if the contracts are given, report it as a contract weakness — a missing frame condition cannot be recovered caller-side |
 <!-- end -->
-| The goal relates a recursive function's values at different arguments (`f(xs)` vs `f(xs.drop(1))`) | The solver does not discover induction; the connecting fact needs an explicit inductive step | Add one recursive lemma call on the smaller structure (proof-techniques: Structural Induction) | Same |
+| The goal relates a recursive function's values at different arguments (`f(xs)` vs `f(xs.drop(1))`) | The solver does not discover induction; the connecting fact needs an explicit inductive step | Add one recursive lemma call on the smaller structure (proof-techniques: Structural Induction) |
