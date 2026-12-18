@@ -12,7 +12,7 @@ from nagini_contracts.obligations import MustTerminate
 from nagini_contracts.io_contracts import *  # For I/O verification
 ```
 
-Nagini uses mypy for type checking, so to import local files, the source file's directory must be a Python package. This means the directory must contain an (usually empty) `__init__.py` file.
+Import a local file by its dotted path from the project's top directory (`from mod import f` for `mod.py`, `from pkg.mod import f` for `pkg/mod.py`); no `__init__.py` is needed.
 
 ## Type Annotations
 
@@ -529,7 +529,7 @@ class Node(Tree, NamedTuple('Node', [('val', int), ('left', Tree), ('right', Tre
 
 Values need no permissions and compare structurally: `Node(1, Leaf(), Leaf()) == Node(1, Leaf(), Leaf())`. Every value is exactly one constructor (`type(t) is Node`, `isinstance(t, Leaf)`), and a field is read through a cast: `cast(Node, t).left`.
 
-- `@Ghost` on an ADT class is rejected. For ghost use, alias the type and mark the alias: `GTree = Tree; MarkGhost(GTree)`, then annotate ghost variables with `GTree`.
+- An ADT is ordinary code unless marked. For a ghost ADT, put `@Ghost` on the base class and on every constructor class, and define them above the code that uses them.
 - `Decreases(t)` is rejected: recursion over an ADT needs an integer measure, e.g. a size stored in each `Node` by a constructor function, recursing only into children of smaller size.
 
 ## Built-in Functions with Verified Contracts
@@ -576,7 +576,7 @@ def h(x: int, y: int) -> None:
 
 `int` is unbounded: arithmetic (`+`, `-`, `*`, `//`, `%`) has no size limits and needs no configuration. Two constructs do have limits:
 
-**Bitwise operations** on `int` are encoded through fixed-width bitvectors sized by the verifier's bitops width (8, unless the task states another). `&`, `|`, `^` require both operands in `[-(2**N), 2**N - 1]` on every application; shifts require a non-negative count and require the operand range only when the count exceeds 64. Out-of-range operands fail the bitwise expression's precondition. The arithmetic forms are unbounded: `x & (2**k - 1)` is `x % 2**k`, `x >> k` is `x // 2**k`, `x << k` is `x * 2**k` (exact equalities for all ints).
+**Bitwise operations** `&`, `|`, `^` on `int` are encoded through fixed-width bitvectors sized by the verifier's bitops width (8, unless the task states another): they require both operands in `[-(2**N), 2**N - 1]` on every application, and out-of-range operands fail the expression's precondition. Shifts need no width: `x << k` multiplies and `x >> k` floor-divides by two to the `k` for every int, requiring only a non-negative count. Nagini knows that power exactly for counts up to 64, but not as `2**k` for a symbolic `k`, so a spec about a shift by a symbolic count uses `<<`/`>>` as well. The arithmetic form of a mask is unbounded too: `x & (2**k - 1)` is `x % 2**k` (exact for all ints).
 
 **Power expressions**: `**` with a constant exponent is evaluated by unrolling one step per solver instantiation, so only small exponents evaluate (tens, not hundreds); with a symbolic exponent it is essentially opaque without manual lemmas. Exponents must be non-negative. Write large constants in specifications as numeral literals (decimal or hex):
 
