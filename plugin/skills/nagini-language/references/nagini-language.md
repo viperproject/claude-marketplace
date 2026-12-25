@@ -481,6 +481,8 @@ Requires(Acc(set_pred(s), 1 / 2))
 ```
 As opposed to user-defined predicates, the built-in predicates do not require folding and unfolding.
 
+A `bytearray` is such a heap object too, with `bytearray_pred(ba)`; `bytes` is an immutable value and needs no permission. Both hold ints in `[0, 255]`: their elements are known to be in that range, and an int put into one (`bytes(xs)`, `bytearray(xs)`, `append`, `extend` with a list, `ba[i] = v`) or looked up with `in` must be. `==` between `bytes` and a `bytearray` is not modeled: compare `ToSeq(b) == ToSeq(ba)`.
+
 ### Bridging between the two
 
 | Container | Pure view | Content |
@@ -490,16 +492,18 @@ As opposed to user-defined predicates, the built-in predicates do not require fo
 | `Set[T]` | `ToSeq(s)`: `PSeq[T]` | the elements, without duplicates, in an unspecified but fixed order |
 | `Dict[K, V]` | `ToSet(d)`: `PSet[K]` | the keys |
 | `Dict[K, V]` | `ToSeq(d)`: `PSeq[K]` | the keys, as for a set; the values are `d[k]` |
+| `bytes`, `bytearray` | `ToSeq(b)`: `PSeq[int]` | the bytes, in order |
+| `bytes`, `bytearray` | `ToByteSeq(b)`: `PByteSeq` | the bytes, in order, compared by value |
 
 `ToMS()` is the multiset view of a `PSeq`. It is defined only through how the sequence is built (empty, singleton, `+`) and its length, not through `in` or indexing: neither `x in s` nor `s[i]` gives `ToMS(s).num(...) > 0` on its own. Derive counts from a sequence you build up, e.g. `ToMS(s + PSeq(x)) == ToMS(s) + PMultiset(x)`.
 
 ### Membership
 
-`x in c` means different things per container. In a list or `PSeq` it holds when some element is `==` to `x`. In a set, dict or `PSet` it holds when `x` itself is an element (or key), by object identity. So `x in s` and `x in ToSet(s)` are the same fact, while for an arbitrary `int` `x in ToSeq(s)` does not give `x in s`: `x` may be a different object with the same value.
+`x in c` means different things per container. In a list, tuple or `PSeq` it holds when some element is `==` to `x`. In a set, dict or `PSet` it holds when `x` itself is an element (or key), by object identity. So `x in s` and `x in ToSet(s)` are the same fact, while for an arbitrary `int` `x in ToSeq(s)` does not give `x in s`: `x` may be a different object with the same value.
 
 ### Mutators
 
-Modeled list mutators: `append`, `extend`, `insert`, `remove`, `reverse`, `copy`, `xs[i] = v`, `xs.pop()` (no-argument form only), `del xs[i]`, and `del xs[i:j]` (any bound may be omitted or negative; no step). Modeled dict mutators: `d[k] = v`, `d.pop(k)` (no-default form only), `del d[k]`. Modeled set mutators: `add`, `remove`, `clear`. `xs.pop(i)`, `list.sort`, `list.clear`, and `list.count` are not modeled. `pop`/`del` require a non-empty list, an in-range index, or a present key — the same obligations as the equivalent read.
+Modeled list mutators: `append`, `extend`, `insert`, `remove`, `reverse`, `copy`, `xs[i] = v`, `xs.pop()` (no-argument form only), `del xs[i]`, and `del xs[i:j]` (any bound may be omitted or negative; no step). Modeled dict mutators: `d[k] = v`, `d.pop(k)` (no-default form only), `del d[k]`. Modeled set mutators: `add`, `remove`, `clear`. Modeled bytearray mutators: `append`, `extend`, `ba[i] = v`, `+=`, `reverse`, `clear`. `xs.pop(i)`, `list.sort`, `list.clear`, and `list.count` are not modeled. `pop`/`del` require a non-empty list, an in-range index, or a present key — the same obligations as the equivalent read.
 
 Every mutator's contract entails the corresponding mutation on the pure view:
 
@@ -507,6 +511,7 @@ Every mutator's contract entails the corresponding mutation on the pure view:
 xs.append(x)   # ToSeq(xs) == Old(ToSeq(xs)) + PSeq(x)
 s.add(x)       # ToSet(s) == Old(ToSet(s)) + PSet(x)
 d[k] = v       # ToSet(d) == Old(ToSet(d)) + PSet(k) and d[k] == v
+ba.append(v)   # ToByteSeq(ba) == Old(ToByteSeq(ba)) + PByteSeq(v)
 ```
 
 ## Algebraic Data Types
