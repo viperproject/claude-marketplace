@@ -9,7 +9,6 @@ All Nagini contracts come from the `nagini_contracts` package:
 ```python
 from nagini_contracts.contracts import *
 from nagini_contracts.obligations import MustTerminate
-from nagini_contracts.io_contracts import *  # For I/O verification
 ```
 
 Import a local file by its dotted path from the project's top directory (`from mod import f` for `mod.py`, `from pkg.mod import f` for `pkg/mod.py`); no `__init__.py` is needed.
@@ -49,7 +48,7 @@ def method_name(param: Type) -> ReturnType:
     # ... body ...
 ```
 
-The contracts form one block at the start of the body, in the order `Requires`, `Decreases`, `Ensures`, `Exsures`.
+The contracts form one block at the start of the body, in the order `Requires`, `Decreases`, `Ensures`, `Exsures`. When the body does not end in a `return` (a function returning `None`), the `Ensures` block may instead close it.
 
 Multiple `Requires`/`Ensures` are conjoined:
 
@@ -91,7 +90,7 @@ class ListNode:
 
 ### Result Reference
 
-Use `Result()` in postconditions to refer to the return value:
+`Result()` can be used only in postconditions to refer to the return value:
 
 ```python
 def double(x: int) -> int:
@@ -103,7 +102,7 @@ Nagini knows the type of `Result()`, but mypy does not. So while most uses will 
 
 ### Old Values
 
-Use `Old(expr)` in postconditions to refer to pre-state values:
+Use `Old(expr)` to refer to values in the method's pre-state:
 
 ```python
 def increment(self: Counter) -> None:
@@ -125,9 +124,12 @@ Acc(obj.field)          # Full (write) permission
 Acc(obj.field, 1/2)     # Fractional (read) permission
 Acc(obj.field, 1/d)     # Any int-valued expression, e.g. a parameter d >= 1
 Acc(pred(x), 1/2)       # Half of a predicate instance: every amount in its body halves
+pred(x)                 # Same as Acc(pred(x)); likewise list_pred(xs)
 ```
 
 Reading a location needs any positive fraction. Writing needs the full permission.
+
+Do not use `Wildcard(...)`, a read permission of an unknown amount: what is given away as a wildcard never adds up to the full permission again. Use a fraction.
 
 ### Permission Arithmetic
 
@@ -144,6 +146,27 @@ def transfer(src: Cell, dst: Cell) -> None:
     dst.value = src.value
 ```
 
+### Creating Fields
+
+A method other than `__init__` may assign a field the object does not have yet only with `MayCreate(obj, 'field')`, the permission to create it: the assignment turns it into `Acc(obj.field)`. It does not allow reading the field. `MaySet(obj, 'field')` admits a caller holding either `MayCreate(obj, 'field')` or `Acc(obj.field)`, and the assignment leaves `Acc(obj.field)` either way. A constructor holds `MayCreate` for every field of its class and superclasses, and can hand out those it does not assign itself:
+
+```python
+class Ticket:
+    def __init__(self, n: int) -> None:
+        self.n = n
+        Ensures(Acc(self.n) and MayCreate(self, 'code'))
+
+    def set_code(self, code: int) -> None:
+        Requires(MayCreate(self, 'code'))
+        self.code = code     # before the Ensures: mypy types the field from it
+        Ensures(Acc(self.code) and self.code == code)
+
+    def reset_code(self, code: int) -> None:
+        Requires(MaySet(self, 'code'))     # callable before and after set_code
+        self.code = code
+        Ensures(Acc(self.code) and self.code == code)
+```
+
 ## Predicates
 
 ### Definition
@@ -155,13 +178,16 @@ def my_list_pred(lst: MyList) -> bool:
             Implies(lst.next is not None, my_list_pred(lst.next)))
 ```
 
-Do not name your own predicate `list_pred`, `dict_pred`, or `set_pred`. These names are reserved for built-ins.
+A predicate's body is a single `return` of a `bool` assertion. Do not name your own predicate `list_pred`, `dict_pred`, or `set_pred`. These names are reserved for built-ins.
+
+A `@Predicate` defined in a class is a predicate family: an override in a subclass adds its body to the superclass's. Unfolding `x.p()` yields the body of each class `x` is known to be an instance of (its static type and superclasses); folding it needs `x`'s exact type (a fresh object, or `type(x) == C`). A method that folds `self.p()` is verified again for each subclass that inherits it.
 
 ### Fold and Unfold
 
 ```python
 Fold(my_list_pred(node))     # Package concrete permissions into predicate
 Unfold(my_list_pred(node))   # Extract concrete permissions from predicate
+Fold(Acc(my_list_pred(node), 1/2))    # A fraction: every amount in the body scaled by it
 ```
 
 ### Unfolding Expression
@@ -176,7 +202,7 @@ def get_value(lst: MyList) -> int:
     return Unfolding(my_list_pred(lst), lst.value)
 ```
 
-Unfolded permissions are only available inside the `Unfolding(...)` expression itself, so evaluate a heap-dependent expression inside the scope.
+A fraction suffices to unfold for reading: `Unfolding(Acc(my_list_pred(lst), 1/4), lst.value)`. Unfolded permissions are only available inside the `Unfolding(...)` expression itself, so evaluate a heap-dependent expression inside the scope.
 
 ## Pure Functions
 
@@ -194,7 +220,9 @@ def length(lst: MyList) -> int:
 
 **Restrictions on pure functions:**
 - No side effects (no field assignments, no object creation)
+- No loops, and calls only to other pure functions
 - Must return a value
+- Postconditions name no permissions: a pure function consumes none
 - Can use `Unfolding` to access predicate contents
 - Can be recursive — use `Decreases(measure)` for termination (see Termination section)
 - All permissions in preconditions are converted to an arbitrary small read permission, so for example `Requires(Acc(x.f))` and `Requires(Acc(x.f, 1/2))` mean the same, and a caller holding any positive fraction may call it. This also means that aliasing is not ruled out by full permissions.
@@ -263,6 +291,20 @@ The verifier does not look at `@ContractOnly` bodies, the contract is **all the 
 
 There is no body to check a measure against, but callers need it: proving termination of anything that calls the stub — including using it as a specification function in contexts that must terminate — requires a `Decreases` measure on the stub itself.
 
+## Inline Functions
+
+`@Inline` makes every call use the function's body in place of a contract: the function is not verified on its own, has no `Requires`, `Ensures`, `Exsures` or `Decreases` (its loops keep their `Invariant`s), takes no other decorator (not even `@Ghost`), is not recursive, and is neither a constructor nor an override.
+
+```python
+@Inline
+def five() -> int:
+    return 5
+
+def caller() -> None:
+    x = five()
+    assert x == 5      # the body is visible at the call
+```
+
 ## Quantification
 A quantifier is an expression that states a property holds for all or some values of a type or collection. A quantifier consists of the domain (type or collection), a lambda binding the quantified variable, a body expression and a trigger list.
 
@@ -274,7 +316,7 @@ Forall(int, lambda i: (
 ```
 
 #### Triggers
-Every `Forall` should provide an explicit trigger. A trigger is a list of terms (inside `[[...]]`) mentioning all bound variables; the quantifier fires whenever matching terms appear in the proof context.
+Every `Forall` should provide an explicit trigger. A trigger is a list of terms (inside `[[...]]`) mentioning all bound variables; the quantifier fires whenever matching terms appear in the proof context. The outer list holds alternatives: `[[f(i)], [g(i), h(i)]]` fires on `f(i)`, or on `g(i)` and `h(i)` together.
 
 - Every quantifier needs a trigger; nested quantifiers each need one (not just the innermost).
 - For an empty trigger list `[]` , Nagini supplies its own trigger. These are both incomplete and quite broad, so you should always provide your own.
@@ -304,13 +346,13 @@ The first argument to `Forall` does not have to be a type — it can also be a c
 ```python
 xs: List[int] = ...
 # Element-form: x ranges over the elements of xs
-Assert(Forall(xs, lambda x: (x >= 0, [])))
+Assert(Forall(xs, lambda x: (x >= 0, [[x in xs]])))
 
-# Equivalent index-form
+# Index-form of the same property
 Assert(Forall(int, lambda i: (Implies(0 <= i and i < len(xs), xs[i] >= 0), [[xs[i]]])))
 ```
 
-Use the element form when the property is naturally per-element and does not depend on the index; use the index form when you need the index (e.g. to relate `xs[i]` and `xs[i+1]`, or to mix in a second collection at the same position).
+Use the element form when the property is naturally per-element and does not depend on the index; use the index form when you need the index (e.g. to relate `xs[i]` and `xs[i+1]`, or to mix in a second collection at the same position). The verifier cannot always prove one form from the other.
 
 ### Multi-variable Quantification
 
@@ -328,7 +370,7 @@ Forall2(int, int, lambda i, j: (
 A `Forall` whose body contains `Acc(...)` grants permission to a whole family of heap locations at once. This is called a quantified permission, or QP:
 
 ```python
-Forall(streams, lambda k: (Acc(streams[k].weight), []))
+Forall(streams, lambda k: (Acc(streams[k].weight), [[k in streams]]))
 ```
 
 Every QP carries a proof obligation the plain quantifiers do not have: the receiver expression must be **injective** — distinct values of the bound variable must denote distinct objects. If this cannot be proven, verification will fail (`qp.not.injective`). For a QP over container elements this means distinct keys/indices map to distinct objects. Often, you can state it as a pure function and require it alongside the QP:
@@ -346,7 +388,7 @@ def streams_injective(streams: Dict[int, Stream]) -> bool:
 
 ## Ghost Code
 
-A Nagini program has two layers: the regular Python program, and ghost code that exists only for the verifier: specifications, proof steps, and the mathematical state they reason about. Information flows can flow from regular code to ghost code, but never back, so erasing the ghost code leaves the same program with the same behavior.
+A Nagini program has two layers: the regular Python program, and ghost code that exists only for the verifier: specifications, proof steps, and the mathematical state they reason about. Information can flow from regular code to ghost code, but never back, so erasing the ghost code leaves the same program with the same behavior.
 
 ### What is ghost
 
@@ -568,14 +610,14 @@ def g(x: int) -> None:
     Requires(x == 0 or x == 1)
     Assert(Q(x))          # FAILS for the same reason
 
-Similarly `P(0) and P(1)` does not give `Forall(int, lambda i: Implies(0 <= i and i <= 1, P(i)))`
-
 def h(x: int, y: int) -> None:
     Requires(x == y)
     Assert(PSeq(x) == PSeq(y))   # FAILS: collection equality compares the objects
     Assert(cnt(x) == cnt(y))     # FAILS for any @Pure cnt: an ==-equal int cannot be
                                  # substituted into a function application
 ```
+
+Similarly, `P(0) and P(1)` does not give `Forall(int, lambda i: (Implies(0 <= i and i <= 1, P(i)), [[P(i)]]))`.
 
 ### Size limits
 
@@ -688,18 +730,19 @@ while condition:
     # ...
 ```
 
-The loop's measure must strictly decrease each iteration, and is independent of the method's measure. The method's measure is unchanged by the loop, so code after it, and calls inside it, are bounded by the *method's* measure as everywhere else, not by the loop's value.
+The loop's measure must strictly decrease each iteration and stay positive, and is independent of the method's measure. The method's measure is unchanged by the loop, so code after it, and calls inside it, are bounded by the *method's* measure as everywhere else, not by the loop's value.
 
 ### Non-pure methods without `MustTerminate`
 
 If a non-pure method is recursive but has no `Requires(MustTerminate(...))`, Nagini **does not verify its termination** — it simply accepts it. 
 
-Ghost code however must always terminate. A `@Ghost` method without `Requires(MustTerminate(...))` fails verification..
+Ghost code however must always terminate. A `@Ghost` method without `Requires(MustTerminate(...))` fails verification.
 
 ## Assert
 
 ```python
 Assert(x > 0)          # Checked by verifier (fails if unprovable)
+Assert(Acc(c.f))       # Checks that the permission is held; consumes nothing
 ```
 
 ## Let Bindings
@@ -713,7 +756,7 @@ Ensures(Let(x + 1, bool, lambda v: v > 0 and v < 100))
 
 ### Exsures
 
-`Exsures` can name `Exception` itself or any builtin `Exception` subclass (`ValueError`, `KeyError`, ...); builtins are modeled as opaque subclasses of `Exception`, raised via `raise ValueError` or `raise ValueError()` (a message argument is accepted but not modeled). A module-defined `Exception` subclass can carry data on the exception:
+`Exsures` can name `Exception` itself or any builtin `Exception` subclass (`ValueError`, `KeyError`, ...); builtins are modeled as opaque subclasses of `Exception`, raised via `raise ValueError` or `raise ValueError()` (a message argument is accepted but not modeled). A function may raise only exceptions of the types its `Exsures` clauses name, or their subclasses ("method only raises exceptions of type ..."); without `Exsures`, none ("method raises no exceptions"). Several `Exsures` for one type are conjoined. A module-defined `Exception` subclass can carry data on the exception:
 
 ```python
 class DivisionError(Exception):
@@ -762,7 +805,7 @@ def bump() -> None:
     Ensures(Acc(COUNTER) and COUNTER == Old(COUNTER) + 1)
     COUNTER = COUNTER + 1
 ```
-Once any function in the module reassigns the global, even reads require `Acc(<name>)` in the contract — `get` as written above fails alongside a writer like `bump` below.
+Once any function in the module reassigns the global, even reads require `Acc(<name>)` in the contract — `get` as written above fails alongside a writer like `bump`.
 
 For shared reads, split the permission into fractions and wrap it in a `@Predicate` (e.g. `Acc(a, 1/2)`), `Fold` it at module scope, and have functions require/ensure the predicate — same pattern as fractional field permissions.
 
@@ -785,7 +828,7 @@ t.start(worker)                          # consumes MayStart + worker's precondi
 t.join(worker)                           # consumes Acc(ThreadPost(t)), inhales worker's post
 ```
 
-`start` yields `Joinable(t)` and `Acc(ThreadPost(t))` only if `worker`'s precondition includes a `MustTerminate(...)` obligation; without it the thread cannot be proven joinable.
+`start` and `join` list every function the target may be: `t.start(w1, w2)` for a thread created with `w1` on one branch and `w2` on another. `start` yields `Joinable(t)` and `Acc(ThreadPost(t))` only if `worker`'s precondition includes a `MustTerminate(...)` obligation; without it the thread cannot be proven joinable.
 
 ### Resources
 

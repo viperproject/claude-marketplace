@@ -23,12 +23,12 @@ class Item(object):
 
 def get_maximum_value(items: List[Item], capacity: int) -> int:
     Requires(list_pred(items) and capacity > 0)
-    Requires(Forall(items, lambda i: Acc(i.weight) and Acc(i.value) and i.weight > 0))
+    Requires(Forall(items, lambda i: (Acc(i.weight) and Acc(i.value) and i.weight > 0, [[i in items]])))
     Requires(MustTerminate(2))
     dp = [0] * (capacity + 1)
     for item in items:
         Invariant(Acc(list_pred(items), 1/4))
-        Invariant(Forall(items, lambda i: Acc(i.weight) and Acc(i.value) and i.weight > 0))
+        Invariant(Forall(items, lambda i: (Acc(i.weight) and Acc(i.value) and i.weight > 0, [[i in items]])))
         Invariant(Acc(list_pred(dp)) and len(dp) == capacity + 1)
         Invariant(MustTerminate(len(items) - len(Previous(item))))
         dp_tmp = [total_value for total_value in dp]

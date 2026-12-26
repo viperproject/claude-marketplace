@@ -17,7 +17,7 @@ Designing the vocabulary depends heavily on the problem domain. It often include
 
 - **Abstract state model**: which mathematical object (`PSeq`, `PSet`, `int`, ...) each data structure is abstracted to, and how concrete state maps to it (see Pure Functions)
 - **Permission footprint**: which predicates own which parts of the heap, and where fractional permissions are needed (see Predicates)
-- **Structure invariants**: properties that hold across all methods (e.g. sortedness of an internal list) — decide once where they are stated, in a predicate or over the pure representation, rather than repeating them in every contract
+- **Structure invariants**: properties that hold across all methods (e.g. sortedness of an internal list) — state them once, preferably over the pure representation, instead of repeating them in every contract
 
 ### Pure Functions
 
@@ -25,12 +25,12 @@ Designing the vocabulary depends heavily on the problem domain. It often include
 
 In most cases, it is better to reason over mathematical representations of objects rather than the heap structures directly. For example, a linked list can be represented as a mathematical sequence.
 
-- If possible, there should be a way to map the heap structure to a pure mathematical representation. If using built-in data structures, this is often provided (and you should always use it if available). If not, you may need to write your own pure function to do this mapping.
+- Map each heap structure to a pure mathematical representation. Built-in containers provide one (`ToSeq`, `ToSet`); use it (for a dict these cover only the keys, so state values through `d[k]`). For your own data structures, write a pure function that does the mapping.
 - All remaining properties should be stated in terms of the pure representation, not the heap structure. This allows for clearer specifications and easier proofs.
 
 #### Stating properties
 
-Once a pure representation is available, most key functional properties (e.g. sortedness) can be stated in pure terms. Getting the functions properties right is discussed below.
+Once a pure representation is available, most key functional properties (e.g. sortedness) can be stated in pure terms. Which properties to state is discussed below.
 
 #### Prefer built-ins over custom pure-function wrappers
 
@@ -48,13 +48,13 @@ There are two options:
 - Predicates bundle permissions only, with all functional properties stated in pure functions over the pure representation
 - Predicates also capture functional properties (e.g., a `SortedList` predicate that includes both the structural invariant and the sortedness property)
 
-The first approach is usually easier.
+Prefer the first: it is usually easier, and each property can be proved and used on its own.
 
 #### Permission accounting
 
 Permissions are a conserved resource: each heap location has exactly one write unit in the whole system, split among callers, contracts, and folded predicates. Design the flow of that unit explicitly — where it sits before a call, during it, and after — and check that no point in the design requires more of a location than exists. Amounts must agree everywhere: a predicate's body, the contracts that fold it, and the postconditions that return it.
 
-Reserve full permission for what is actually mutated; every other holder takes a fraction. Whenever more than one party needs the same state at the same time, decide the split deliberately rather than giving each party full access. If write-access is needed after a split, you must plan how to reassemble the pieces to the whole permission. When the number of readers is a known constant `n`, you can use a fixed fractions: a `1/n` share per reader, returned unchanged. When the number of readers is unknown or changes dynamically, make the amount a parameter of the method or predicate so that each caller can provide the amount of permission it actually holds. 
+Reserve full permission for what is actually mutated; every other holder takes a fraction. Whenever more than one party needs the same state at the same time, decide the split deliberately rather than giving each party full access. If write-access is needed after a split, you must plan how to reassemble the pieces to the whole permission. When the number of readers is a known constant `n`, you can use fixed fractions: a `1/n` share per reader, returned unchanged. When the number of readers is unknown or changes dynamically, make the amount a parameter of the method or predicate so that each caller can provide the amount of permission it actually holds. 
 
 ### Memory-safety layer and functional layer
 
@@ -62,12 +62,7 @@ For more complex programs, it often makes sense to split the contract into two s
 
 ## Complete Correctness Properties
 
-You need to understand:
-
-- What are the correctness properties of the program?
-- How can we express them using the vocabulary?
-
-For example, for common algorithms:
+State the correctness properties of the program in terms of the vocabulary. For common algorithms:
 
 - **Search**: returns the correct index when found, signals absence correctly when not
 - **Sort**: output is sorted AND is a permutation of the input
@@ -84,7 +79,7 @@ You should ensure for each method/function:
 - **Permissions returned**: all permissions acquired in preconditions must be returned in postconditions (unless deliberately consumed)
 - **Branch coverage**: all branches of conditionals should be covered by the postcondition, not just the happy path
 - **Uncallable preconditions**: avoid preconditions that are so strong (or even unfeasible) that no call site could satisfy them
-- **Avoid bare quantifiers**: a `Forall` written directly into a pre- or postcondition joins the proof context of every caller and of every check that mentions the contract. Prefer hiding the quantifier in a predicate or pure function.
+- **Avoid bare quantifiers**: a `Forall` written directly into a pre- or postcondition joins the proof context of every caller and of every check that mentions the contract. Prefer hiding the quantifier in a predicate or an opaque pure function.
 
 ### Frame Conditions
 

@@ -67,13 +67,13 @@ class GradStudent(Student):
 
 def enroll_all(students: Set[Student], course_name: str) -> None:
     Requires(Acc(set_pred(students), 1 / 2) and
-             Forall(students, lambda s: (s.undecided(), [])))
+             Forall(students, lambda s: (s.undecided(), [[s in students]])))
     Requires(MustTerminate(3))
     Ensures(Acc(set_pred(students), 1 / 2) and
-            Forall(students, lambda s: (s.enrolled(course_name), [])))
+            Forall(students, lambda s: (s.enrolled(course_name), [[s in students]])))
     for student in students:
         Invariant(Forall(students, lambda s: (
-        Implies(s not in Previous(student), s.undecided()), [])) and
+        Implies(s not in Previous(student), s.undecided()), [[s in students]])) and
                   Forall(Previous(student),
                          lambda s: (s.enrolled(course_name), [[s in students]])))
         Invariant(MustTerminate(len(students) - len(Previous(student))))

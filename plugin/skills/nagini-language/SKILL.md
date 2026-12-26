@@ -13,21 +13,18 @@ Three companion skills carry the methodology: load `handling-verification-errors
 ## Verification tools
 
 Verification runs through the `nagini` MCP server.
-If a `mcp__nagini__` tool call fails with "No such tool available", load the tools with `ToolSearch("select:mcp__nagini__verify_method,mcp__nagini__verify_snippet,mcp__nagini__cancel,mcp__nagini__flush_cache")` and retry. If the tools are still unavailable, do not fall back to the `nagini` CLI.
+If the tools are not loaded, load them with `ToolSearch`. If they are still unavailable, do not fall back to the `nagini` CLI.
 
 - `mcp__nagini__verify_method(path, methods)` — the verification tool. `path` must be absolute. `methods` is a list of member names: a bare function name, `ClassName.method_name`, `ClassName` (all its methods), or `__main__` (the module's top-level statements, with those of the modules it imports). Verify only what you are working on: the one method while iterating on it, and when several methods need (re-)checking, pass them as one list in a single call. Do not verify every member of a large module at once while working: such a run carries the whole module's context and costs far more than its members one by one.
 - `mcp__nagini__verify_snippet(code)` — verify inline code without creating a file.
 
+All verify tools take `viper_args: [...]`, extra Silicon backend arguments. Sensible defaults are baked into the server launch. A run whose `viper_args` differ from those of verifications already running is refused; wait for them to finish.
+<!-- if budgets -->
+The arguments to control the budgets may be particular useful: a whole-run `--timeout` (seconds) and a per-assert SMT budget `--assertTimeout` (ms).
+<!-- end -->
+
 <!-- if diagnostics -->
 Optional parameters on all verify tools:
-
-- `viper_args: [...]` — extra Silicon backend arguments. Sensible defaults are baked into the server launch.
-<!-- if budgets -->
-In particular, this includes a whole-run `--timeout` and per-assert SMT budget `--assertTimeout`.
-<!-- else -->
-In particular, this includes a whole-run `--timeout`.
-<!-- end -->
-SMT-state collection (`--smtStateOnError`) is among them: every verification failure already carries its `debug` payload.
 
 - `counterexample: true` — include concrete failing variable assignments in each diagnostic.
 - `include_viper: true` — return the whole translated Viper program as `viperProgram` (thousands of lines for a large module). A failing diagnostic's `debug.viperExcerpt` already carries the member concerned.
@@ -43,22 +40,18 @@ Result shape:
                   "code": str, "message": str, "reason": str, "branchConditions": [str],
                   "vias": []}]}
 ```
-Pass/fail is the `success` field. `translationFailed: true` marks syntax/type/translation errors as opposed to verification failures. `cancelled: true` means the run was stopped by the `cancel` tool or by the whole-run budget; a whole-run timeout is always reported as a `TimeoutOccurred` diagnostic. `crashed: true` means the backend died with an exception, reported in a `verifier.crashed` diagnostic; an identical re-run usually crashes again. A prover that runs out of memory is reported this way. `file` is the file the error is in, which may be a module the verified file imports. `startLine` is 1-indexed. `branchConditions` are the branch decisions, as Python conditions with their positions, on the path the failure was found on. `vias` lists intermediate positions the error was routed through.
+Pass/fail is the `success` field. `translationFailed: true` marks syntax/type/translation errors as opposed to verification failures. `cancelled: true` means the run was stopped by the `cancel` tool or by the whole-run timeout; a whole-run timeout is always reported as a `TimeoutOccurred` diagnostic. `crashed: true` means the backend died with an exception, reported in a `verifier.crashed` diagnostic; an identical re-run usually crashes again. A prover that runs out of memory is reported this way. `file` is the file the error is in, which may be a module the verified file imports. `startLine` is 1-indexed. `branchConditions` are the branch decisions, as Python conditions with their positions, on the path the failure was found on. `vias` lists intermediate positions the error was routed through.
 <!-- if diagnostics -->
 The result also carries `timings` (seconds per pipeline phase: typecheck, translate, chop, verify) and `recordedAt` (this run's archive directory), and every verification failure a `debug` payload. Each diagnostic carries `reasonPosition`, the line and column of the clause the `reason` names, such as the failing postcondition, in `reasonFile`: that may be an imported module, or one of Nagini's own `.sil` files for a precondition of a built-in; `null` on a diagnostic without a reason, such as a translation error or a timeout. A run a whole-run timeout or a crash ended carries `members` (each member `passed`, `failed`, `inFlight` or `notStarted`) and the errors of the members that failed before it. `counterexample` adds a `counterexample` to each diagnostic, `include_viper` adds `viperProgram`.
 <!-- end -->
 
-`mcp__nagini__cancel(job_token)` cancels an in-flight verification; `mcp__nagini__flush_cache()` clears the verification result cache.
+`mcp__nagini__cancel(job_token)` cancels the verification started with that `job_token`, a string of your choosing passed to the verify call. Always pass one: without it, every run on the server is cancelled, including other agents'. `mcp__nagini__flush_cache()` clears the verification result cache.
 
-<!-- if diagnostics -->
 The result cache keys entries on the file content and backend; verifier flags are not part of the key. Editing a file therefore changes its cache key — after an edit, re-verifying needs no flush. Flush only when re-running *unchanged* content under different `viper_args`, where the old flags' result would be served back; `--disableCaching` on the probe is a flush-free alternative. `flush_cache()` clears the whole cache for every agent sharing the server, so a spurious flush makes everyone re-pay verification that a warm cache would have served.
-<!-- else -->
-The result cache keys entries on the file content. Editing a file therefore changes its cache key — after an edit, re-verifying needs no flush. `flush_cache()` clears the whole cache for every agent sharing the server, so a spurious flush makes everyone re-pay verification that a warm cache would have served.
-<!-- end -->
-<!-- if diagnostics -->
 <!-- if budgets -->
 A raised `--assertTimeout` probe on unchanged content is the typical case.
 <!-- end -->
+<!-- if diagnostics -->
 A failure served from the cache carries a `[note: result served from the verification cache …]` marker and no `debug` payload.
 <!-- end -->
 

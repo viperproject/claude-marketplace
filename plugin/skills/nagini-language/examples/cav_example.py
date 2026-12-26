@@ -44,8 +44,8 @@ def order_tickets(num: int, show_id: int, code: str = None) -> List[Ticket]:
     res: List[Ticket] = []
     for row, seat in seats:
         Invariant(list_pred(res) and len(res) == len(Previous(row)))
-        Invariant(Forall(res, lambda t: t.state() and
-                         Implies(code is not None, Acc(t.discount_code))))
+        Invariant(Forall(res, lambda t: (t.state() and
+                         Implies(code is not None, Acc(t.discount_code)), [[t in res]])))
         Invariant(MustTerminate(len(seats) - len(res)))
         ticket = Ticket(show_id, row, seat)
         if code is not None:

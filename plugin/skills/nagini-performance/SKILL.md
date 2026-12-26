@@ -9,13 +9,11 @@ Verification time ≈ number of symbolic execution paths × cost per SMT query. 
 
 Contract and vocabulary shapes determine this cost before any proof is written, and proof effort cannot recover a cheap shape from an expensive one. The fix catalog therefore serves both phases:
 - at design time, pick the cheap shape;
-- at repair time, diagnose which resource is exhausted (Diagnosis)
-<!-- if diagnostics -->
+- at repair time, diagnose which resource is exhausted (Diagnosis);
+- restructure toward the cheap shape (the catalog);
 <!-- if budgets -->
-- spend budget only within the allowed probes (Raising budgets)
+- raise budgets where the catalog does not get the cost down (Raising budgets).
 <!-- end -->
-<!-- end -->
-- restructure toward the cheap shape (the catalog).
 
 ## What healthy looks like
 
@@ -36,30 +34,26 @@ The vocabulary of a project is the biggest lever for performance. The `@Contract
 *Out of memory* A crash (`verifier.crashed`) that says the prover ran out of memory is a whole-run timeout by another limit: localize and fix it the same way.
 
 *Separating paths from context*:
-<!-- if diagnostics -->
 <!-- if budgets -->
 - Whole-run vs. assert timeout: If the assert timeout is set low, then a `TimeoutOccurred` for the whole run means the problem is almost certainly paths, whereas a single budget-bound check means one expensive query, so context or instantiation.
+<!-- if diagnostics -->
 - A budget-bound check shows `reasonUnknown` `canceled` or `unknown` with `rlimitDelta` at the cap.
 <!-- end -->
 <!-- end -->
-
 <!-- if diagnostics -->
 - `reasonUnknown` `(incomplete quantifiers)` means the query did not close for lack of a fact: a debugging problem, not a performance one.
-- You can also probe this with two `viper_args` (add `--disableCaching` so the cached result is not served back):
+<!-- end -->
+- Probe paths against context with two `viper_args` (add `--disableCaching` so the cached result is not served back):
    - `--moreJoins 1` (join branches after impure conditionals) passes now → paths;
    - `--exhaleMode 0` (greedy heap reasoning) passes now → heap context.
    - neither passes → unclear.
-<!-- end -->
 
-<!-- if diagnostics -->
 <!-- if budgets -->
 ## Raising budgets
-Raised budgets are probes, not fixes. On a whole-run timeout, a single 2x `--timeout` re-run is a fair probe; beyond 2x more budget rarely helps. For a single budget-bound check, up to 10x the default `assertTimeout` is an acceptable fix if the check closes within it. Beyond these limits, try to decompose rather than re-budgeting.
+Aim to have every member verify within the default budgets. Raising a budget is fine, both to probe and to keep working, but always try to bring the cost down once you have a working proof. 
 
-Try to keep escalations temporary: after the change it motivated, apply the fix catalog until the standard budgets carry it again. A member that can only iterate under escalated budgets will drag the rest of the verification down permanently: every later check of that member, and every verification of the module around it, runs slower from then on. Early on, while the specifications can still change cheaply, restructuring them is almost always the better trade. 
-
-Only for a very large or complex programs (for example more than 1,000 lines of code and spec), it may be necessary to leave members above the defaults after the fix catalog has been applied. There, a member that then verifies within 2x `--timeout` and 100x `assertTimeout` may stay at those budgets: record which members and which budgets in the log.
-<!-- end -->
+A raised budget has a lasting cost: every later check of that member, and every verification of the module around it, runs slower. When a member stays above the defaults after the fix catalog has been applied, report which member and which budget.
+ Early on, while the specifications can still change cheaply, restructuring them is almost always the better trade.
 <!-- end -->
 
 ## The fix catalog
@@ -68,7 +62,7 @@ Only for a very large or complex programs (for example more than 1,000 lines of 
 
 - **Hide quantifiers in predicates.** Every `Forall` will add to the proof context. Wrap it in a predicate to remove it from the context, especially in contracts or invariants. Unfold only when necessary, possibly in a targeted lemma to avoid bloating the proof context. Note that this does not only hold for permissions, any quantifier can be put in a predicate.
 - **Quantified proof steps persist.** An `Assert(Forall(...))` or a quantified invariant stay in the context for the rest of the method, and every later check may suffer from it. Wrap properties in predicates and opaque functions, reveal the quantifiers only in loop bodies or in separate lemmas. 
-- **Heap facts behind one predicate, exposed via accessors.** Keep a structure's permissions and invariants in a single predicate, and read them through `@Pure` accessors that take the predicate and unfold it. Phrase contracts as relations over those accessors (`parent(self, k) == Old(parent(self, k))`) rather than `Forall`s over `xs[k].field`: the predicate is one chunk, while a quantified heap access is re-justified on every path of every check mentioning the contract.
+- **Heap facts behind one predicate, exposed via accessors.** Keep a structure's permissions in a single predicate, read its state through `@Pure` accessors that take the predicate and unfold it, and state functional properties separately, as pure functions over those accessors (`@Opaque` when heavy or quantified). Phrase contracts as relations over those accessors (`parent(self, k) == Old(parent(self, k))`) rather than `Forall`s over `xs[k].field`: the predicate is one chunk, while a quantified heap access is re-justified on every path of every check mentioning the contract.
 - **Plain `@Pure` bodies are global axioms; use `@Opaque` to hide them.** Every plain `@Pure` body compiles to a definitional axiom (`forall args: f(args) == body`) that E-matching chases automatically wherever the function appears — wrapping a heavy condition in a plain `@Pure` function shrinks nothing. Only `@Predicate` bodies (opaque until unfolded) and `@Opaque` `@Pure` functions actually hide a definition. Mark heavy, widely-used pure definitions `@Opaque`, put what callers routinely need in the `Ensures`, and `Reveal` at the few sites that need the definition itself. Ideally, only call `Reveal` in controlled limited environments like inside a targeted lemma, to avoid introducing the expensive body into every caller's proof context.
 - **Keep predicates folded.** In loop invariants, hold the predicate folded; `Unfold`/`Fold` inside the body, `Unfolding(...)` for value reads. An unfolded predicate costs as much as no predicate.
 - **Pointwise or recursive instead of sliced.** A pure function whose body slices a sequence (`s.take(i)`, `s.drop(j)`) injects nested take/drop terms into every obligation of every caller. For vocabulary used across a file, define the property pointwise over indices or recursively, and derive take/drop equalities inside lemmas where a caller needs them. A cheap-looking `Assert` that introduces one `take`/`drop` term is not cheap either: terms persist in the context, assertions do not.
@@ -80,7 +74,7 @@ Only for a very large or complex programs (for example more than 1,000 lines of 
 
 Every instantiation adds terms to every later query; these entries keep quantifiers from instantiating more than the goal needs. A quantifier that instantiates too little is a starved check — the handling-verification-errors skill's problem, not this one.
 
-- Give every `Forall` an explicit trigger: the most restrictive terms that still fire (see Trigger rules in the `nagini-language` reference).
+- Give every `Forall` an explicit trigger: the most restrictive terms that still fire (see Triggers in the `nagini-language` reference).
 - Collapse nested `Forall` over independent domains into `Forall2`/.../`Forall6` with a joint trigger.
 - A matching loop — instantiation produces a new term matching the same trigger — consumes any budget; fix the trigger, more budget will not help.
 
@@ -94,4 +88,3 @@ Every instantiation adds terms to every later query; these entries keep quantifi
 ## While iterating
 
 - **Measure every change.** After a performance change, compare the duration and revert it if it did not win.
-- **Termination last.** Comment out `Decreases()`/`MustTerminate` measures and verify partial correctness first; restore them once the functional proof passes.

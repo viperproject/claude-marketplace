@@ -5,9 +5,9 @@ description: Nagini debugging and error handling reference. Provides strategies 
 
 # Guiding Principle
 
-- Never interpret a failure you do not understand. Use the systematic techniques described here to gather information and understand the true cause. A guess based on insufficient evidence will often be wrong and lead to incorrect conclusions.
+- Do not act on a failure until you have evidence for its cause. Gather that evidence with the techniques described here. A guess will often be wrong and lead to incorrect conclusions.
 - When fixing, add only what the evidence shows is missing: each addition responds to a located missing step, and each new failure gets the same diagnostic read.
-- Never pre-plan a full proof ("this will need induction, three cases, two helper lemmas") — that leads to proof bloat. Let the verifier fail first, then react to what it actually needs.
+- Do not plan a full proof up front ("this will need induction, three cases, two helper lemmas"): that leads to proof bloat. Let the verifier fail first, then add only what it actually needs.
 - Never weaken or delete a contract just to make verification pass; surface the mismatch instead.
 
 The verifier is reasonably powerful: it should practically always be possible to verify code with the correct specifications, so a correct-looking specification that fails usually means a missing intermediate assertion or lemma, not a limitation. The known limitations are listed in the `nagini-language` skill's limitations reference.
@@ -44,6 +44,8 @@ A whole-run timeout (`TimeoutOccurred`) is a performance problem, not a missing 
 Then diagnose **what** the solver cannot derive: to further understand the failure and also help it with explicit intermediate facts, insert additional assertions before the failing one and re-run the verifier. Insert several `Assert(...)` probes at once. Every passing probe confirms a fact the solver knows; the first failing one pinpoints the missing step. 
 
 Often the probes themselves are the fix. A few well-placed `Assert(...)` statements give the solver the intermediate facts (or quantifier triggers) it needs to discharge the original goal. When that happens, you are done: keep the asserts that hold the verification together and skip creating and verifying a candidate.
+
+**Suspiciously easy proofs**: when something verifies that should not, the facts at that point may contradict each other, or the point may be unreachable so everything verifies there. You can check this by inserting `Refute(False)`: it fails exactly in that case.
 
 ### Choosing probe asserts
 
@@ -134,7 +136,7 @@ A verification failure is Silicon giving up on one prover query, or finding one 
 | Field | What it is | What it tells you |
 |---|---|---|
 | `failedAssertion` | The goal term the prover was asked to prove, as encoded: a boolean term for a fact, a permission expression for a chunk | Which obligation this is among a conjunction, which variable versions it is about, and which encoded operator or function it goes through — possibly a different one than the Python source suggests |
-| `failingCheck` | The prover query that produced the failure: `kind` (`assert` for a proof obligation, `check` for a query Silicon asks while executing), `answer`, wall `ms`, `budgetMs`, and Z3's `instantiations` during the query | If this field is  absent then no SMT-query ran, the error was produced in Silicon directly, e.g. for a chunk that was not in the heap at all. A small `instantiations` count means the quantifier machinery barely engaged; a very large one, that it ran away |
+| `failingCheck` | The prover query that produced the failure: `kind` (`assert` for a proof obligation, `check` for a query Silicon asks while executing), `answer`, wall `ms`, `budgetMs`, and Z3's `instantiations` during the query | If this field is absent then no SMT-query ran, the error was produced in Silicon directly, e.g. for a chunk that was not in the heap at all. A small `instantiations` count means the quantifier machinery barely engaged; a very large one, that it ran away |
 | `reasonUnknown` | Z3's own reason for answering unknown | The class of the failure. |
 <!-- if budgets -->
 | `rlimitDelta` | Prover resources the query consumed, in Z3 rlimit units; the cap is `assertTimeout` ms × 9000 | At the cap: the budget ended the query. Well below it: the solver stopped by itself, and more budget will not change the answer. Wall `ms` can exceed `budgetMs` either way — the budget is enforced as rlimit, not time |
@@ -182,9 +184,9 @@ The payload is the verdict; everything else Silicon recorded is archived and rea
 | `preambleAssumptions` | The background axioms: Nagini's domain definitions and every pure function's definitional axiom and postconditions | *What does builtin or function G guarantee, exactly?* `contains=<G>` returns its axioms — the semantics of a sequence, set or dict operation, or the postcondition a `@Pure` function exports, as the solver sees it. This is where an operator's encoding differs from the Python intuition |
 | `functionDecls`, `macroDecls` | The declared symbols with their sorts, and the macros the encoding abbreviates | *What is symbol S?* When a term uses a name the store does not explain — a snapshot map `sm@8@01`, a `$t` temporary — its declaration gives the sort, and a macro its expansion |
 | `proverEmits` | The full SMT session up to the failing query, in order | *What did Z3 actually receive?* The last entries (`last=20`) are the failing query as sent: the exact assertions and the `check-sat`. A last resort for encoding doubts and for reproducing a query offline; large |
-| `state.*`, `viperExcerpt.*`, `quantifiers`, `failedAssertion` | The payload fields, untruncated | *What did the cut hide?* Whatever `omitted` names in a shrunk payload is here whole |
+| `state.*`, `viperExcerpt.*`, `quantifiers`, `failedAssertion` | The payload fields, untruncated | *What did the cut hide?* Whatever `omitted` names in a shrunk payload or ends in `…[truncated]` is here. A text too large for one answer is cut again: `contains` starts it at the first line with that substring |
 
-A verify result is shrunk when large: long terms and lists are cut in `debug` and noted in its `omitted` map; with many failures at once only the first few keep a payload (the rest hold `omitted.debug`) and trailing diagnostics may be left out, counted in `diagnosticsDropped`. A narrower verify (the one member) is the other way to a full payload. List fields come back newest-first-cut: `last` bounds the count, `contains` filters by substring; use both rather than paging.
+A verify result is shrunk when large: in `debug`, long texts are cut (`…[truncated]`), and shortened lists and dropped fields are noted in its `omitted` map; with many failures at once only the first few keep a payload (the rest hold `omitted.debug`) and trailing diagnostics may be left out, counted in `diagnosticsDropped`. A narrower verify (the one member) is the other way to a full payload. List fields come back newest-first-cut: `last` bounds the count, `contains` filters by substring; use both rather than paging.
 
 ### Heap shapes
 
@@ -228,7 +230,7 @@ The fix: ensure the type of the variables involved is exactly `int`, excluding s
 | `int` parameter | `Requires(type(x) == int)` |
 | `int` return value | `Ensures(type(Result()) == int)` |
 | `int` field | `type(self.n) == int` next to `Acc(self.n)` in the predicate / postcondition of `__init__` |
-| contents of a `List[int]` / `Set[int]` / `PSeq[int]` | `Forall(xs, lambda e: (type(e) == int, []))` in the same pre/post/invariant as `list_pred(xs)` — the element form; it is preserved across `append` of exact ints and through loops that build the list, whereas the index form `Forall(int, lambda i: Implies(0 <= i and i < len(xs), type(xs[i]) == int))` needs extra frame assertions after each mutation |
+| contents of a `List[int]` / `Set[int]` / `PSeq[int]` | `Forall(xs, lambda e: (type(e) == int, [[e in xs]]))` in the same pre/post/invariant as `list_pred(xs)` — the element form; it is preserved across `append` of exact ints and through loops that build the list, whereas the index form `Forall(int, lambda i: (Implies(0 <= i and i < len(xs), type(xs[i]) == int), [[xs[i]]]))` needs extra frame assertions after each mutation |
 | loop counter / accumulator | `Invariant(type(i) == int)` (preserved by `i += 1`) |
 | `Forall(int, ...)` whose body identifies `i` (membership, `@ContractOnly`) | add `type(i) == int` to the guard: `Implies(type(i) == int and lo <= i and i < hi, ...)`. The guard then has to be discharged at every use: the concrete index must carry its own `type(x) == int` fact (parameter: `Requires`; local: `Assert`), or the instantiation silently fails. Leave the guard out when the body does not need it |
 
@@ -254,6 +256,7 @@ A **lemma** is a function whose preconditions state assumptions, postconditions 
 @Pure
 def lemma_property_name(params: Type) -> bool:
     Requires(assumptions)
+    Decreases(measure)      # Decreases(1) if the lemma is not recursive
     Ensures(conclusion)
 
     return True
@@ -314,7 +317,7 @@ Assert(Forall(int, lambda n: (Implies(n >= 0, len(digits(n)) >= 1), [[digits(n)]
 Assert(digits(1234) == PSeq(4, 3, 2, 1))
 ```
 
-Why it works: the body is unrolled once, this contains the recursive application, which triggers the quantifier again, which repeats the process one unfolding deeper. Caution: unconstrained function unrolling can lead to performance problems, in particular the solver will diverge if the such a function is applied to unconstrained symbolic arguments.
+Why it works: the body is unrolled once, this contains the recursive application, which triggers the quantifier again, which repeats the process one unfolding deeper. Caution: unconstrained function unrolling can lead to performance problems, in particular the solver will diverge if such a function is applied to unconstrained symbolic arguments.
 
 ## Dead ends
 Report a dead end only once the strategies above are exhausted and no longer produce new evidence about the failure.
